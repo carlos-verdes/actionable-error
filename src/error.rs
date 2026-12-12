@@ -142,17 +142,15 @@ impl fmt::Debug for ErrorStatus {
 ///
 /// # Error Chaining
 ///
-/// The `with_source()` method automatically detects when the source is a `actionable_error::Error`
-/// and preserves the full error chain properly. For other error types, it attaches them as-is.
+/// `with_source()` attaches an `actionable_error::Error` or any other error type. `Debug` prints
+/// a source that is an `actionable_error::Error` in full, with its own operation, context and source.
 ///
 /// ```
 /// # use actionable_error::Error;
-/// // Works seamlessly with actionable_error::Error - preserves full chain
 /// let db_error = Error::unavailable("Database connection timeout")
 ///     .with_operation("connect")
 ///     .with_context("host", "localhost:5432");
 ///
-/// // Just use with_source() - automatic detection handles everything
 /// let service_error = Error::internal("Failed to fetch user data")
 ///     .with_operation("get_user")
 ///     .with_context("user_id", "123")
@@ -277,34 +275,21 @@ impl Error {
         self
     }
 
-    /// Attach a source error.
-    ///
-    /// This method automatically detects if the source is a `actionable_error::Error` and preserves
-    /// the full error chain properly. For other error types, it attaches them as-is.
+    /// Attach a source error: an `actionable_error::Error` or any other error type.
     ///
     /// # Example
     /// ```
     /// # use actionable_error::Error;
-    /// // Works with actionable_error::Error - preserves full chain
     /// let db_err = Error::unavailable("Connection failed");
     /// let wrapped = Error::internal("Database operation failed")
     ///     .with_source(db_err);
     ///
-    /// // Works with other error types too
     /// let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file missing");
     /// let wrapped2 = Error::internal("Failed to read file")
     ///     .with_source(io_err);
     /// ```
     pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
-        // Box the error first
-        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(source);
-
-        // Try to downcast to actionable_error::Error to detect if we're wrapping one of our own
-        // If successful, we re-box it to preserve the concrete type information
-        self.source = Some(match boxed.downcast::<Error>() {
-            Ok(error) => error as Box<dyn std::error::Error + Send + Sync>,
-            Err(original_box) => original_box,
-        });
+        self.source = Some(Box::new(source));
         self
     }
 
@@ -700,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn test_with_source_auto_detection() {
+    fn a_source_of_our_own_type_keeps_its_operation_and_context() {
         let api_error = Error::unavailable("Service down")
             .with_operation("call_api")
             .with_context("service", "payment-api");
