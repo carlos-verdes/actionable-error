@@ -302,15 +302,7 @@ impl Error {
         message: impl Into<Cow<'static, str>>,
         source: Error,
     ) -> Self {
-        Self {
-            kind,
-            status,
-            message: message.into(),
-            operation: "",
-            context: Vec::new(),
-            source: Some(Box::new(source)),
-            location: Location::caller(),
-        }
+        Self::new(kind, status, message).with_source(source)
     }
 
     /// Wrap an existing actionable_error::Error as a permanent error.
