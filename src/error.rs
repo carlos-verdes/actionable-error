@@ -1,4 +1,5 @@
 use std::fmt;
+use std::panic::Location;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -149,7 +150,7 @@ pub struct Error {
     /// The underlying error, if any (type-erased for flexibility)
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     /// Location where the error was created (file:line:column)
-    location: String,
+    location: &'static Location<'static>,
 }
 
 impl Error {
@@ -163,7 +164,7 @@ impl Error {
             operation: "",
             context: Vec::new(),
             source: None,
-            location: std::panic::Location::caller().to_string(),
+            location: Location::caller(),
         }
     }
 
@@ -287,7 +288,7 @@ impl Error {
             operation: "",
             context: Vec::new(),
             source: Some(Box::new(source)),
-            location: std::panic::Location::caller().to_string(),
+            location: Location::caller(),
         }
     }
 
@@ -357,8 +358,8 @@ impl Error {
     }
 
     /// Get the location where the error was created.
-    pub fn location(&self) -> &str {
-        &self.location
+    pub fn location(&self) -> &'static Location<'static> {
+        self.location
     }
 }
 
