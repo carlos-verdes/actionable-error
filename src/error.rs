@@ -302,7 +302,7 @@ impl Error {
         // Try to downcast to actionable_error::Error to detect if we're wrapping one of our own
         // If successful, we re-box it to preserve the concrete type information
         self.source = Some(match boxed.downcast::<Error>() {
-            Ok(replay_error) => replay_error as Box<dyn std::error::Error + Send + Sync>,
+            Ok(error) => error as Box<dyn std::error::Error + Send + Sync>,
             Err(original_box) => original_box,
         });
         self
@@ -669,8 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn test_with_source_also_works_for_replay_errors() {
-        // Verify that the existing with_source method also works for chaining actionable_error::Error
+    fn an_error_of_our_own_type_can_be_a_source() {
         let original = Error::not_found("item not found").with_context("item_id", "456");
 
         let wrapped = Error::internal("Failed to retrieve item")
@@ -684,14 +683,13 @@ mod tests {
 
     #[test]
     fn test_with_source_auto_detection() {
-        // Test that with_source automatically detects actionable_error::Error
-        let replay_err = Error::unavailable("Service down")
+        let api_error = Error::unavailable("Service down")
             .with_operation("call_api")
             .with_context("service", "payment-api");
 
         let wrapped = Error::internal("Payment processing failed")
             .with_operation("process_payment")
-            .with_source(replay_err);
+            .with_source(api_error);
 
         // Verify the error chain is preserved
         assert!(wrapped.source().is_some());
@@ -706,8 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn test_with_source_works_with_other_error_types() {
-        // Test that with_source still works with non-replay errors
+    fn an_external_error_can_be_a_source() {
         let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "config.json not found");
 
         let wrapped = Error::internal("Failed to load configuration")
@@ -933,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn test_debug_chain_walk_for_replay_error_chain() {
+    fn debug_prints_a_source_of_our_own_type_with_its_context_and_hint() {
         let db_error = Error::unavailable("connection timeout").with_context("host", "db:5432");
         let service_error = Error::internal("query failed").with_source(db_error);
 
