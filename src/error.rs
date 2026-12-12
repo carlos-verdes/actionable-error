@@ -923,10 +923,9 @@ mod tests {
         let err = Error::internal("top-level failure").with_source(make_chain(8));
         let debug = format!("{:?}", err);
 
-        // Truncation marker present
-        assert!(debug.contains("..."));
-        // Top of the chain is still visible
-        assert!(debug.contains("level 8"));
+        // Five causes are printed, then the truncation marker
+        assert_eq!(debug.matches("└─ ChainedError").count(), 5);
+        assert!(debug.contains("└─ ..."));
     }
 
     #[test]
