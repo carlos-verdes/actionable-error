@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
 
@@ -142,7 +143,7 @@ pub struct Error {
     /// Whether this error is worth retrying
     status: ErrorStatus,
     /// Human-readable error message
-    message: String,
+    message: Cow<'static, str>,
     /// The operation that was being performed
     operation: &'static str,
     /// Additional context as key-value pairs
@@ -156,7 +157,11 @@ pub struct Error {
 impl Error {
     /// Create a new error with the given kind, status, and message.
     #[track_caller]
-    pub fn new(kind: ErrorKind, status: ErrorStatus, message: impl Into<String>) -> Self {
+    pub fn new(
+        kind: ErrorKind,
+        status: ErrorStatus,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
         Self {
             kind,
             status,
@@ -170,48 +175,48 @@ impl Error {
 
     /// Create a permanent error (don't retry).
     #[track_caller]
-    pub fn permanent(kind: ErrorKind, message: impl Into<String>) -> Self {
+    pub fn permanent(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(kind, ErrorStatus::Permanent, message)
     }
 
     /// Create a temporary error (safe to retry).
     #[track_caller]
-    pub fn temporary(kind: ErrorKind, message: impl Into<String>) -> Self {
+    pub fn temporary(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(kind, ErrorStatus::Temporary, message)
     }
 
     /// Create a "not found" error.
     #[track_caller]
-    pub fn not_found(message: impl Into<String>) -> Self {
+    pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
         Self::permanent(ErrorKind::NotFound, message)
     }
 
     /// Create an "invalid input" error.
     #[track_caller]
-    pub fn invalid_input(message: impl Into<String>) -> Self {
+    pub fn invalid_input(message: impl Into<Cow<'static, str>>) -> Self {
         Self::permanent(ErrorKind::InvalidInput, message)
     }
 
     /// Create a "conflict" error (e.g., optimistic concurrency failure).
     #[track_caller]
-    pub fn conflict(message: impl Into<String>) -> Self {
+    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(ErrorKind::Conflict, ErrorStatus::Temporary, message)
     }
 
     /// Create an "unavailable" error (external dependency temporarily down).
     #[track_caller]
-    pub fn unavailable(message: impl Into<String>) -> Self {
+    pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
         Self::temporary(ErrorKind::Unavailable, message)
     }
 
     /// Create an "internal" error (unexpected, needs investigation).
     #[track_caller]
-    pub fn internal(message: impl Into<String>) -> Self {
+    pub fn internal(message: impl Into<Cow<'static, str>>) -> Self {
         Self::permanent(ErrorKind::Internal, message)
     }
 
     #[track_caller]
-    pub fn business_rule_violation(message: impl Into<String>) -> Self {
+    pub fn business_rule_violation(message: impl Into<Cow<'static, str>>) -> Self {
         Self::permanent(ErrorKind::BusinessRuleViolation, message)
     }
 
@@ -220,12 +225,12 @@ impl Error {
     /// What a command middleware's `Busy` answer reaches the caller as, carrying the
     /// middleware's reason as its message. Temporary, so it is safe to retry later.
     #[track_caller]
-    pub fn busy(reason: impl Into<String>) -> Self {
+    pub fn busy(reason: impl Into<Cow<'static, str>>) -> Self {
         Self::temporary(ErrorKind::Busy, reason)
     }
 
     #[track_caller]
-    pub fn unauthorized(message: impl Into<String>) -> Self {
+    pub fn unauthorized(message: impl Into<Cow<'static, str>>) -> Self {
         Self::permanent(ErrorKind::Unauthorized, message)
     }
 
@@ -278,7 +283,7 @@ impl Error {
     pub fn wrap(
         kind: ErrorKind,
         status: ErrorStatus,
-        message: impl Into<String>,
+        message: impl Into<Cow<'static, str>>,
         source: Error,
     ) -> Self {
         Self {
@@ -294,31 +299,39 @@ impl Error {
 
     /// Wrap an existing actionable_error::Error as a permanent error.
     #[track_caller]
-    pub fn wrap_permanent(kind: ErrorKind, message: impl Into<String>, source: Error) -> Self {
+    pub fn wrap_permanent(
+        kind: ErrorKind,
+        message: impl Into<Cow<'static, str>>,
+        source: Error,
+    ) -> Self {
         Self::wrap(kind, ErrorStatus::Permanent, message, source)
     }
 
     /// Wrap an existing actionable_error::Error as a temporary error.
     #[track_caller]
-    pub fn wrap_temporary(kind: ErrorKind, message: impl Into<String>, source: Error) -> Self {
+    pub fn wrap_temporary(
+        kind: ErrorKind,
+        message: impl Into<Cow<'static, str>>,
+        source: Error,
+    ) -> Self {
         Self::wrap(kind, ErrorStatus::Temporary, message, source)
     }
 
     /// Wrap an existing actionable_error::Error as an internal error.
     #[track_caller]
-    pub fn wrap_internal(message: impl Into<String>, source: Error) -> Self {
+    pub fn wrap_internal(message: impl Into<Cow<'static, str>>, source: Error) -> Self {
         Self::wrap_permanent(ErrorKind::Internal, message, source)
     }
 
     /// Wrap an existing actionable_error::Error as an unavailable error.
     #[track_caller]
-    pub fn wrap_unavailable(message: impl Into<String>, source: Error) -> Self {
+    pub fn wrap_unavailable(message: impl Into<Cow<'static, str>>, source: Error) -> Self {
         Self::wrap_temporary(ErrorKind::Unavailable, message, source)
     }
 
     /// Wrap an existing actionable_error::Error as a conflict error.
     #[track_caller]
-    pub fn wrap_conflict(message: impl Into<String>, source: Error) -> Self {
+    pub fn wrap_conflict(message: impl Into<Cow<'static, str>>, source: Error) -> Self {
         Self::wrap(ErrorKind::Conflict, ErrorStatus::Temporary, message, source)
     }
 
@@ -485,6 +498,22 @@ mod tests {
         assert!(!err.is_temporary());
         assert_eq!(err.operation(), "fetch_user");
         assert_eq!(err.context().len(), 1);
+    }
+
+    #[test]
+    fn a_fixed_message_and_no_context_ask_for_no_memory() {
+        let err = Error::not_found("user not found");
+
+        assert!(matches!(err.message, Cow::Borrowed("user not found")));
+        assert_eq!(err.context.capacity(), 0);
+        assert!(err.source.is_none());
+    }
+
+    #[test]
+    fn a_string_is_still_a_message() {
+        let err = Error::not_found(format!("user {} not found", 123));
+
+        assert_eq!(format!("{}", err), "user 123 not found");
     }
 
     #[test]
