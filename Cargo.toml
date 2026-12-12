@@ -1,0 +1,10 @@
+[package]
+name = "actionable-error"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/funkode-io/actionable-error"
+description = "An error that says what its caller can do about it, and what a developer needs to debug it"
+
+[lints.rust]
+unsafe_code = "forbid"
