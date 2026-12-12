@@ -560,11 +560,26 @@ mod tests {
 
     #[test]
     fn a_fixed_message_and_no_context_ask_for_no_memory() {
-        let err = Error::not_found("user not found");
+        let (kind, status) = (ErrorKind::Internal, ErrorStatus::Permanent);
+        let made = [
+            Error::new(kind, status, "m"),
+            Error::permanent(kind, "m"),
+            Error::temporary(kind, "m"),
+            Error::not_found("m"),
+            Error::invalid_input("m"),
+            Error::conflict("m"),
+            Error::unavailable("m"),
+            Error::internal("m"),
+            Error::business_rule_violation("m"),
+            Error::busy("m"),
+            Error::unauthorized("m"),
+        ];
 
-        assert!(matches!(err.message, Cow::Borrowed("user not found")));
-        assert_eq!(err.context.capacity(), 0);
-        assert!(err.source.is_none());
+        for err in made {
+            assert!(matches!(err.message, Cow::Borrowed("m")));
+            assert_eq!(err.context.capacity(), 0);
+            assert!(err.source.is_none());
+        }
     }
 
     #[test]
