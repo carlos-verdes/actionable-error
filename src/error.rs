@@ -69,21 +69,26 @@ impl fmt::Display for ErrorKind {
     }
 }
 
+impl ErrorKind {
+    fn emoji(self) -> &'static str {
+        match self {
+            ErrorKind::NotFound => "\u{1F50D}",
+            ErrorKind::Unauthorized => "\u{1F512}",
+            ErrorKind::Forbidden => "\u{1F6AB}",
+            ErrorKind::RateLimited => "\u{23F1}\u{FE0F}",
+            ErrorKind::InvalidInput => "\u{274C}",
+            ErrorKind::Internal => "\u{1F4A5}",
+            ErrorKind::Conflict => "\u{2694}\u{FE0F}",
+            ErrorKind::Unavailable => "\u{26A0}\u{FE0F}",
+            ErrorKind::BusinessRuleViolation => "\u{1F4CB}",
+            ErrorKind::Busy => "\u{23F3}",
+        }
+    }
+}
+
 impl fmt::Debug for ErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            ErrorKind::NotFound => "\u{1F50D} Not Found",
-            ErrorKind::Unauthorized => "\u{1F512} Unauthorized",
-            ErrorKind::Forbidden => "\u{1F6AB} Forbidden",
-            ErrorKind::RateLimited => "\u{23F1}\u{FE0F} Rate Limited",
-            ErrorKind::InvalidInput => "\u{274C} Invalid Input",
-            ErrorKind::Internal => "\u{1F4A5} Internal Error",
-            ErrorKind::Conflict => "\u{2694}\u{FE0F} Conflict",
-            ErrorKind::Unavailable => "\u{26A0}\u{FE0F} Unavailable",
-            ErrorKind::BusinessRuleViolation => "\u{1F4CB} Business Rule Violation",
-            ErrorKind::Busy => "\u{23F3} Busy",
-        };
-        write!(f, "{}", s)
+        write!(f, "{} {self}", self.emoji())
     }
 }
 
@@ -109,14 +114,19 @@ impl fmt::Display for ErrorStatus {
     }
 }
 
+impl ErrorStatus {
+    fn emoji(self) -> &'static str {
+        match self {
+            ErrorStatus::Permanent => "\u{1F6D1}",
+            ErrorStatus::Temporary => "\u{1F504}",
+            ErrorStatus::Persistent => "\u{26D4}",
+        }
+    }
+}
+
 impl fmt::Debug for ErrorStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            ErrorStatus::Permanent => "\u{1F6D1} Permanent",
-            ErrorStatus::Temporary => "\u{1F504} Temporary",
-            ErrorStatus::Persistent => "\u{26D4} Persistent",
-        };
-        write!(f, "{}", s)
+        write!(f, "{} {self}", self.emoji())
     }
 }
 
@@ -409,15 +419,14 @@ impl fmt::Display for Error {
 
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Status indicator with emoji
-        let status_indicator = match self.status {
-            ErrorStatus::Permanent => "🛑",
-            ErrorStatus::Temporary => "🔄",
-            ErrorStatus::Persistent => "⛔",
-        };
-
         // Main error line with status, kind (with emoji), and message
-        writeln!(f, "{} {:?} {}", status_indicator, self.kind, self.message)?;
+        writeln!(
+            f,
+            "{} {:?} {}",
+            self.status.emoji(),
+            self.kind,
+            self.message
+        )?;
 
         // Operation - what was being attempted
         if !self.operation.is_empty() {
