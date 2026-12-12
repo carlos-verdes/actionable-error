@@ -1,0 +1,7 @@
+#!/bin/sh
+# The checks of this repository, run by git before every push and by CI.
+set -eux
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
