@@ -5,7 +5,28 @@ use std::panic::Location;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Categorizes errors by what the caller can do about them, not by their origin.
+///
+/// A new kind breaks no caller: a `match` outside this crate needs a wildcard arm.
+///
+/// ```compile_fail,E0004
+/// # use actionable_error::ErrorKind;
+/// fn retry(kind: ErrorKind) -> bool {
+///     match kind {
+///         ErrorKind::Conflict
+///         | ErrorKind::Unavailable
+///         | ErrorKind::RateLimited
+///         | ErrorKind::Busy => true,
+///         ErrorKind::NotFound
+///         | ErrorKind::InvalidInput
+///         | ErrorKind::Internal
+///         | ErrorKind::BusinessRuleViolation
+///         | ErrorKind::Unauthorized
+///         | ErrorKind::Forbidden => false,
+///     }
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ErrorKind {
     /// The requested resource was not found. Don't retry.
     NotFound,
