@@ -402,6 +402,9 @@ impl Error {
     }
 
     /// Get the location where the error was created.
+    ///
+    /// Call the constructor in a closure, `map_err(|m| Error::unavailable(m))`: passed by name,
+    /// `map_err(Error::unavailable)`, it gives a location inside the standard library.
     pub fn location(&self) -> &'static Location<'static> {
         self.location
     }
