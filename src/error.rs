@@ -419,63 +419,66 @@ impl fmt::Display for Error {
 
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Main error line with status, kind (with emoji), and message
+        self.fmt_headline(f)?;
+        self.fmt_operation(f)?;
+        self.fmt_context(f)?;
+        self.fmt_location(f)?;
+        self.fmt_causes(f)?;
+        self.fmt_hint(f)
+    }
+}
+
+impl Error {
+    fn fmt_headline(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
             "{} {:?} {}",
             self.status.emoji(),
             self.kind,
             self.message
-        )?;
+        )
+    }
 
-        // Operation - what was being attempted
+    fn fmt_operation(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.operation.is_empty() {
             writeln!(f, "  Operation: {}", self.operation)?;
         }
+        Ok(())
+    }
 
-        // Business context - most important for debugging
+    fn fmt_context(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.context.is_empty() {
             writeln!(f, "  Context:")?;
             for (key, value) in &self.context {
                 writeln!(f, "    • {}: {}", key, value)?;
             }
         }
+        Ok(())
+    }
 
-        // Location - for developers to find the code
-        writeln!(f, "  Location: {}", self.location)?;
+    fn fmt_location(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "  Location: {}", self.location)
+    }
 
-        // Source chain rendering:
-        //   - actionable_error::Error sources: recursive pretty-print with indentation (no depth bound;
-        //     each nested actionable_error::Error handles its own chain the same way).
-        //   - External error sources: inline "Caused by:" + bounded └─ chain-walk (max depth 5).
-        if let Some(source) = &self.source {
-            // For actionable_error::Error sources: re-indent the full recursive Debug output so
-            // each nesting level is visually indented in logs.
-            // For external errors: keep the inline "Caused by:" + bounded └─ walk.
-            if (**source).downcast_ref::<Error>().is_some() {
-                writeln!(f, "  Caused by:")?;
-                for line in format!("{:?}", source).lines() {
-                    writeln!(f, "    {}", line)?;
-                }
-            } else {
-                writeln!(f, "  Caused by: {:?}", source)?;
-
-                let mut current_source = source.source();
-                let mut depth = 1;
-                while let Some(src) = current_source {
-                    writeln!(f, "  {}└─ {:?}", "  ".repeat(depth), src)?;
-                    current_source = src.source();
-                    depth += 1;
-                    if depth > 5 {
-                        writeln!(f, "  {}└─ ...", "  ".repeat(depth))?;
-                        break;
-                    }
-                }
-            }
+    fn fmt_causes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.source {
+            None => Ok(()),
+            Some(source) => match (**source).downcast_ref::<Error>() {
+                Some(nested) => fmt_nested_error(nested, f),
+                None => fmt_external_chain(source.as_ref(), f),
+            },
         }
+    }
 
-        // Actionable hint based on error kind
-        let hint = match (self.kind, self.status) {
+    fn fmt_hint(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(hint) = self.hint() {
+            writeln!(f, "  {}", hint)?;
+        }
+        Ok(())
+    }
+
+    fn hint(&self) -> Option<&'static str> {
+        match (self.kind, self.status) {
             (ErrorKind::RateLimited, _) => {
                 Some("💡 Wait before retrying, consider exponential backoff")
             }
@@ -494,14 +497,36 @@ impl fmt::Debug for Error {
             }
             (ErrorKind::Busy, _) => Some("💡 Not now: try the same command again later"),
             _ => None,
-        };
-
-        if let Some(hint) = hint {
-            writeln!(f, "  {}", hint)?;
         }
-
-        Ok(())
     }
+}
+
+fn fmt_nested_error(nested: &Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    writeln!(f, "  Caused by:")?;
+    for line in format!("{:?}", nested).lines() {
+        writeln!(f, "    {}", line)?;
+    }
+    Ok(())
+}
+
+fn fmt_external_chain(
+    source: &(dyn std::error::Error + 'static),
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    writeln!(f, "  Caused by: {:?}", source)?;
+
+    let mut current_source = source.source();
+    let mut depth = 1;
+    while let Some(src) = current_source {
+        writeln!(f, "  {}└─ {:?}", "  ".repeat(depth), src)?;
+        current_source = src.source();
+        depth += 1;
+        if depth > 5 {
+            writeln!(f, "  {}└─ ...", "  ".repeat(depth))?;
+            break;
+        }
+    }
+    Ok(())
 }
 
 impl std::error::Error for Error {
