@@ -1,0 +1,522 @@
+//! What `Debug` prints for an error, its kind and its status: the report a developer reads.
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::error::{Error, ErrorKind, ErrorStatus};
+
+impl ErrorKind {
+    fn emoji(self) -> &'static str {
+        match self {
+            ErrorKind::NotFound => "\u{1F50D}",
+            ErrorKind::Unauthorized => "\u{1F512}",
+            ErrorKind::Forbidden => "\u{1F6AB}",
+            ErrorKind::RateLimited => "\u{23F1}\u{FE0F}",
+            ErrorKind::InvalidInput => "\u{274C}",
+            ErrorKind::Internal => "\u{1F4A5}",
+            ErrorKind::Conflict => "\u{2694}\u{FE0F}",
+            ErrorKind::Unavailable => "\u{26A0}\u{FE0F}",
+            ErrorKind::BusinessRuleViolation => "\u{1F4CB}",
+            ErrorKind::Busy => "\u{23F3}",
+        }
+    }
+}
+
+impl fmt::Debug for ErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {self}", self.emoji())
+    }
+}
+
+impl ErrorStatus {
+    fn emoji(self) -> &'static str {
+        match self {
+            ErrorStatus::Permanent => "\u{1F6D1}",
+            ErrorStatus::Temporary => "\u{1F504}",
+            ErrorStatus::Persistent => "\u{26D4}",
+        }
+    }
+}
+
+impl fmt::Debug for ErrorStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {self}", self.emoji())
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_headline(f)?;
+        self.fmt_operation(f)?;
+        self.fmt_context(f)?;
+        self.fmt_location(f)?;
+        self.fmt_causes(f)?;
+        self.fmt_hint(f)
+    }
+}
+
+impl Error {
+    fn fmt_headline(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "{} {:?} {}",
+            self.status().emoji(),
+            self.kind(),
+            self.message()
+        )
+    }
+
+    fn fmt_operation(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(operation) = self.operation() {
+            writeln!(f, "  Operation: {}", operation)?;
+        }
+        Ok(())
+    }
+
+    fn fmt_context(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.context().is_empty() {
+            writeln!(f, "  Context:")?;
+            for (key, value) in self.context() {
+                writeln!(f, "    • {}: {}", key, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fmt_location(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "  Location: {}", self.location())
+    }
+
+    fn fmt_causes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const MAX_PRINTED_CAUSES_OF_THE_SOURCE: usize = 5;
+
+        let chain = std::iter::successors(std::error::Error::source(self), |&cause| cause.source());
+        for (depth, cause) in chain.enumerate() {
+            if depth > MAX_PRINTED_CAUSES_OF_THE_SOURCE {
+                return writeln!(f, "  {}└─ ...", "  ".repeat(depth));
+            }
+            match as_our_own_type(cause) {
+                Some(ours) => return fmt_cause_of_our_own_type(ours, depth, f),
+                None => fmt_external_cause(cause, depth, f)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn fmt_hint(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(hint) = self.hint() {
+            writeln!(f, "  {}", hint)?;
+        }
+        Ok(())
+    }
+
+    fn hint(&self) -> Option<&'static str> {
+        match (self.kind(), self.status()) {
+            (_, ErrorStatus::Persistent) => {
+                Some("💡 Multiple retries failed, may need manual intervention")
+            }
+            (ErrorKind::RateLimited, ErrorStatus::Temporary) => {
+                Some("💡 Wait before retrying, consider exponential backoff")
+            }
+            (ErrorKind::Unavailable, ErrorStatus::Temporary) => {
+                Some("💡 Safe to retry immediately")
+            }
+            (ErrorKind::Busy, ErrorStatus::Temporary) => Some("💡 Not now: try again later"),
+            (ErrorKind::NotFound, ErrorStatus::Permanent) => {
+                Some("💡 Verify the resource identifier is correct")
+            }
+            (ErrorKind::Unauthorized, _) => Some("💡 Check authentication credentials"),
+            (ErrorKind::Forbidden, _) => Some("💡 Insufficient permissions for this operation"),
+            (ErrorKind::InvalidInput, _) => Some("💡 Review and fix the request parameters"),
+            (ErrorKind::BusinessRuleViolation, _) => {
+                Some("💡 Review business logic and request parameters")
+            }
+            _ => None,
+        }
+    }
+}
+
+fn as_our_own_type<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a Error> {
+    cause
+        .downcast_ref::<Error>()
+        .or_else(|| cause.downcast_ref::<Arc<Error>>().map(AsRef::as_ref))
+        .or_else(|| cause.downcast_ref::<Box<Error>>().map(AsRef::as_ref))
+}
+
+/// Its own `Debug` holds the rest of its chain, so it ends the walk of the causes.
+fn fmt_cause_of_our_own_type(
+    cause: &Error,
+    depth: usize,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    let report = format!("{cause:?}");
+    let mut lines = report.lines();
+    let indent = if depth == 0 {
+        writeln!(f, "  Caused by:")?;
+        "    ".to_string()
+    } else {
+        let arrow_indent = "  ".repeat(depth + 1);
+        if let Some(headline) = lines.next() {
+            writeln!(f, "{arrow_indent}└─ {headline}")?;
+        }
+        format!("{arrow_indent}   ")
+    };
+    for line in lines {
+        writeln!(f, "{indent}{line}")?;
+    }
+    Ok(())
+}
+
+/// Printed with `Display`: the `Debug` of an external error may print its own causes again.
+fn fmt_external_cause(
+    cause: &(dyn std::error::Error + 'static),
+    depth: usize,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    if depth == 0 {
+        writeln!(f, "  Caused by: {cause}")
+    } else {
+        writeln!(f, "  {}└─ {cause}", "  ".repeat(depth))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_prints_the_message_the_operation_and_every_context_pair() {
+        let err = Error::conflict("version mismatch")
+            .with_operation("update_aggregate")
+            .with_context("stream_id", "urn:user:123")
+            .with_context("expected_version", "5");
+
+        let debug = format!("{:?}", err);
+
+        assert!(debug.contains("version mismatch"));
+        assert!(debug.contains("Operation: update_aggregate"));
+        assert!(debug.contains("stream_id: urn:user:123"));
+        assert!(debug.contains("expected_version: 5"));
+    }
+
+    #[test]
+    fn debug_prints_every_error_of_a_chain_of_our_own_type() {
+        let db_error = Error::unavailable("connection timeout")
+            .with_operation("connect_to_db")
+            .with_context("host", "localhost:5432");
+        let query_error = Error::unavailable("Failed to query user data").with_source(db_error);
+        let service_error = Error::internal("User service unavailable")
+            .with_operation("get_user_profile")
+            .with_context("request_id", "abc-123")
+            .with_source(query_error);
+
+        let debug = format!("{:?}", service_error);
+
+        assert!(debug.contains("User service unavailable"));
+        assert!(debug.contains("Operation: get_user_profile"));
+        assert!(debug.contains("request_id: abc-123"));
+        assert!(debug.contains("Caused by:"));
+        assert!(debug.contains("Failed to query user data"));
+        assert!(debug.contains("connection timeout"));
+    }
+
+    #[test]
+    fn debug_hints_that_retries_failed_for_a_persistent_unavailable_error() {
+        let debug = format!("{:?}", Error::unavailable("payment service down").persist());
+
+        assert!(debug.contains("⛔ ⚠️ Unavailable payment service down"));
+        assert!(debug.contains("💡 Multiple retries failed, may need manual intervention"));
+    }
+
+    #[test]
+    fn our_error_given_already_boxed_is_still_printed_nested() {
+        let db_error = Error::unavailable("connection timeout");
+        let db_location = db_error.location();
+        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(db_error);
+        let service_error = Error::internal("query failed").with_source(boxed);
+
+        let expected = [
+            "🛑 💥 Internal Error query failed",
+            &format!("  Location: {}", service_error.location()),
+            "  Caused by:",
+            "    🔄 ⚠️ Unavailable connection timeout",
+            &format!("      Location: {db_location}"),
+            "      💡 Safe to retry immediately",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{service_error:?}"), expected);
+    }
+
+    #[test]
+    fn test_debug_shows_full_details() {
+        let err = Error::not_found("user not found")
+            .with_operation("fetch_user")
+            .with_context("user_id", "123");
+
+        let debug = format!("{:?}", err);
+        assert!(debug.contains("user not found"));
+        assert!(debug.contains("Operation: fetch_user"));
+        assert!(debug.contains("user_id: 123"));
+        assert!(debug.contains("Location:"));
+        // Debug includes emoji hints
+        assert!(debug.contains("💡"));
+    }
+
+    #[test]
+    fn test_error_kind_debug_with_emoji() {
+        assert!(format!("{:?}", ErrorKind::NotFound).contains("🔍"));
+        assert!(format!("{:?}", ErrorKind::Internal).contains("💥"));
+        assert!(format!("{:?}", ErrorKind::InvalidInput).contains("❌"));
+        assert!(format!("{:?}", ErrorKind::Conflict).contains("⚔"));
+        assert!(format!("{:?}", ErrorKind::Unavailable).contains("⚠"));
+    }
+
+    fn every_kind_with_every_status() -> Vec<Error> {
+        [
+            ErrorKind::NotFound,
+            ErrorKind::InvalidInput,
+            ErrorKind::Conflict,
+            ErrorKind::Unavailable,
+            ErrorKind::Internal,
+            ErrorKind::BusinessRuleViolation,
+            ErrorKind::Unauthorized,
+            ErrorKind::Forbidden,
+            ErrorKind::RateLimited,
+            ErrorKind::Busy,
+        ]
+        .into_iter()
+        .flat_map(|kind| {
+            [
+                Error::permanent(kind, "m"),
+                Error::temporary(kind, "m"),
+                Error::temporary(kind, "m").persist(),
+            ]
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_persistent_error_of_any_kind_hints_that_retries_failed() {
+        for err in every_kind_with_every_status() {
+            let hinted = format!("{err:?}").contains("💡 Multiple retries failed");
+
+            assert_eq!(hinted, err.is_persistent(), "\n{err:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_temporary_error_is_hinted_to_retry() {
+        let hints_to_retry = [
+            "💡 Wait before retrying",
+            "💡 Safe to retry immediately",
+            "💡 Not now: try again later",
+        ];
+
+        for err in every_kind_with_every_status() {
+            let debug = format!("{err:?}");
+            let hinted = hints_to_retry.iter().any(|hint| debug.contains(hint));
+
+            assert!(!hinted || err.is_temporary(), "\n{debug}");
+        }
+    }
+
+    #[test]
+    fn only_a_permanent_not_found_error_is_hinted_to_verify_the_identifier() {
+        for err in every_kind_with_every_status() {
+            let hinted = format!("{err:?}").contains("💡 Verify the resource identifier");
+            let permanent_not_found = err.kind() == ErrorKind::NotFound && err.is_permanent();
+
+            assert_eq!(hinted, permanent_not_found, "\n{err:?}");
+        }
+    }
+
+    #[test]
+    fn a_busy_error_hints_to_try_again_later() {
+        let debug = format!("{:?}", Error::busy("maintenance in progress"));
+
+        assert!(debug.contains("⏳ Busy maintenance in progress"));
+        assert!(debug.contains("💡 Not now: try again later"));
+    }
+
+    #[test]
+    fn test_error_status_debug_with_emoji() {
+        assert!(format!("{:?}", ErrorStatus::Permanent).contains("🛑"));
+        assert!(format!("{:?}", ErrorStatus::Temporary).contains("🔄"));
+        assert!(format!("{:?}", ErrorStatus::Persistent).contains("⛔"));
+    }
+
+    #[derive(Debug)]
+    struct ExternalError {
+        msg: String,
+        cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+    }
+
+    impl fmt::Display for ExternalError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{}", self.msg)
+        }
+    }
+
+    impl std::error::Error for ExternalError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.cause.as_ref().map(|e| e.as_ref() as _)
+        }
+    }
+
+    #[test]
+    fn test_debug_chain_walk_shows_external_nested_causes() {
+        // Two-level external error chain: mid wraps root
+        let root = ExternalError {
+            msg: "root: disk full".into(),
+            cause: None,
+        };
+        let mid = ExternalError {
+            msg: "mid: write failed".into(),
+            cause: Some(Box::new(root)),
+        };
+
+        let err = Error::internal("Failed to persist event")
+            .with_operation("persist")
+            .with_source(mid);
+
+        let debug = format!("{:?}", err);
+
+        // Immediate source visible via "Caused by:"
+        assert!(debug.contains("mid: write failed"));
+        // Root cause visible via the chain walk (└─ link)
+        assert!(debug.contains("root: disk full"));
+        assert!(debug.contains("└─"));
+    }
+
+    fn an_external_error_with_causes(causes: u32) -> ExternalError {
+        if causes == 0 {
+            ExternalError {
+                msg: "root".into(),
+                cause: None,
+            }
+        } else {
+            ExternalError {
+                msg: format!("level {causes}"),
+                cause: Some(Box::new(an_external_error_with_causes(causes - 1))),
+            }
+        }
+    }
+
+    #[test]
+    fn five_causes_are_printed_in_full_with_no_truncation_marker() {
+        let err =
+            Error::internal("top-level failure").with_source(an_external_error_with_causes(5));
+
+        let expected = [
+            "🛑 💥 Internal Error top-level failure",
+            &format!("  Location: {}", err.location()),
+            "  Caused by: level 5",
+            "    └─ level 4",
+            "      └─ level 3",
+            "        └─ level 2",
+            "          └─ level 1",
+            "            └─ root",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn a_sixth_cause_is_replaced_by_the_truncation_marker() {
+        let err =
+            Error::internal("top-level failure").with_source(an_external_error_with_causes(6));
+
+        let expected = [
+            "🛑 💥 Internal Error top-level failure",
+            &format!("  Location: {}", err.location()),
+            "  Caused by: level 6",
+            "    └─ level 5",
+            "      └─ level 4",
+            "        └─ level 3",
+            "          └─ level 2",
+            "            └─ level 1",
+            "              └─ ...",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    fn a_chain_of_our_own_type_down_to_root() -> Error {
+        Error::internal("a")
+            .with_source(Error::unavailable("b").with_source(Error::not_found("ROOT")))
+    }
+
+    #[test]
+    fn each_cause_is_printed_once_when_our_error_is_a_source_through_an_arc() {
+        let shared = std::sync::Arc::new(a_chain_of_our_own_type_down_to_root());
+        let debug = format!("{:?}", Error::internal("top").with_source(shared));
+
+        assert_eq!(debug.matches("ROOT").count(), 1, "\n{debug}");
+    }
+
+    #[test]
+    fn each_cause_is_printed_once_when_our_error_is_a_source_through_a_box() {
+        let boxed = Box::new(a_chain_of_our_own_type_down_to_root());
+        let debug = format!("{:?}", Error::internal("top").with_source(boxed));
+
+        assert_eq!(debug.matches("ROOT").count(), 1, "\n{debug}");
+    }
+
+    #[test]
+    fn our_error_as_the_cause_of_an_external_error_is_printed_nested_and_ends_the_walk() {
+        let ours = Error::unavailable("connection timeout")
+            .with_context("host", "db:5432")
+            .with_source(Error::not_found("ROOT"));
+        let ours_location = ours.location();
+        let root_location = std::error::Error::source(&ours)
+            .and_then(|root| root.downcast_ref::<Error>())
+            .map(Error::location);
+        let external = ExternalError {
+            msg: "request failed".into(),
+            cause: Some(Box::new(ours)),
+        };
+        let err = Error::internal("top").with_source(external);
+
+        let expected = [
+            "🛑 💥 Internal Error top".to_string(),
+            format!("  Location: {}", err.location()),
+            "  Caused by: request failed".to_string(),
+            "    └─ 🔄 ⚠️ Unavailable connection timeout".to_string(),
+            "         Context:".to_string(),
+            "           • host: db:5432".to_string(),
+            format!("         Location: {ours_location}"),
+            "         Caused by:".to_string(),
+            "           🛑 🔍 Not Found ROOT".to_string(),
+            format!("             Location: {}", root_location.unwrap()),
+            "             💡 Verify the resource identifier is correct".to_string(),
+            "         💡 Safe to retry immediately".to_string(),
+            String::new(),
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn debug_prints_a_source_of_our_own_type_with_its_context_and_hint() {
+        let db_error = Error::unavailable("connection timeout").with_context("host", "db:5432");
+        let db_location = db_error.location();
+        let service_error = Error::internal("query failed").with_source(db_error);
+
+        let expected = [
+            "🛑 💥 Internal Error query failed",
+            &format!("  Location: {}", service_error.location()),
+            "  Caused by:",
+            "    🔄 ⚠️ Unavailable connection timeout",
+            "      Context:",
+            "        • host: db:5432",
+            &format!("      Location: {db_location}"),
+            "      💡 Safe to retry immediately",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{service_error:?}"), expected);
+    }
+}
