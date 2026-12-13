@@ -161,11 +161,6 @@ impl fmt::Debug for ErrorStatus {
 /// let config_error = Error::internal("Failed to read config")
 ///     .with_source(io_err);
 /// ```
-///
-/// Alternatively, you can use explicit wrapper methods for more control:
-/// - `wrap_internal()` - Wrap as an internal error
-/// - `wrap_unavailable()` - Wrap as an unavailable error
-/// - `wrap_conflict()` - Wrap as a conflict error
 pub struct Error {
     /// What kind of error occurred - guides the caller's response
     kind: ErrorKind,
@@ -291,56 +286,6 @@ impl Error {
     pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
         self.source = Some(Box::new(source));
         self
-    }
-
-    /// Wrap an existing actionable_error::Error with a new error context.
-    /// This preserves the full error chain and generates proper "caused by" messages.
-    #[track_caller]
-    pub fn wrap(
-        kind: ErrorKind,
-        status: ErrorStatus,
-        message: impl Into<Cow<'static, str>>,
-        source: Error,
-    ) -> Self {
-        Self::new(kind, status, message).with_source(source)
-    }
-
-    /// Wrap an existing actionable_error::Error as a permanent error.
-    #[track_caller]
-    pub fn wrap_permanent(
-        kind: ErrorKind,
-        message: impl Into<Cow<'static, str>>,
-        source: Error,
-    ) -> Self {
-        Self::wrap(kind, ErrorStatus::Permanent, message, source)
-    }
-
-    /// Wrap an existing actionable_error::Error as a temporary error.
-    #[track_caller]
-    pub fn wrap_temporary(
-        kind: ErrorKind,
-        message: impl Into<Cow<'static, str>>,
-        source: Error,
-    ) -> Self {
-        Self::wrap(kind, ErrorStatus::Temporary, message, source)
-    }
-
-    /// Wrap an existing actionable_error::Error as an internal error.
-    #[track_caller]
-    pub fn wrap_internal(message: impl Into<Cow<'static, str>>, source: Error) -> Self {
-        Self::wrap_permanent(ErrorKind::Internal, message, source)
-    }
-
-    /// Wrap an existing actionable_error::Error as an unavailable error.
-    #[track_caller]
-    pub fn wrap_unavailable(message: impl Into<Cow<'static, str>>, source: Error) -> Self {
-        Self::wrap_temporary(ErrorKind::Unavailable, message, source)
-    }
-
-    /// Wrap an existing actionable_error::Error as a conflict error.
-    #[track_caller]
-    pub fn wrap_conflict(message: impl Into<Cow<'static, str>>, source: Error) -> Self {
-        Self::wrap(ErrorKind::Conflict, ErrorStatus::Temporary, message, source)
     }
 
     /// Get the error kind.
@@ -595,35 +540,18 @@ mod tests {
     }
 
     #[test]
-    fn test_error_wrapping() {
-        // Create an initial error
-        let original = Error::not_found("user record not found")
-            .with_operation("fetch_user")
-            .with_context("user_id", "123");
-
-        // Wrap it in a new error
-        let wrapped = Error::wrap_internal("Failed to load user profile", original);
-
-        assert_eq!(wrapped.kind(), ErrorKind::Internal);
-        assert_eq!(wrapped.status(), ErrorStatus::Permanent);
-
-        // Check that the wrapped error is in the source chain
-        let source = wrapped.source().expect("Should have a source error");
-        assert!(source.to_string().contains("user record not found"));
-    }
-
-    #[test]
     fn test_error_chain_display() {
         // Create a chain of errors
         let db_error = Error::unavailable("connection timeout")
             .with_operation("connect_to_db")
             .with_context("host", "localhost:5432");
 
-        let query_error = Error::wrap_unavailable("Failed to query user data", db_error);
+        let query_error = Error::unavailable("Failed to query user data").with_source(db_error);
 
-        let service_error = Error::wrap_internal("User service unavailable", query_error)
+        let service_error = Error::internal("User service unavailable")
             .with_operation("get_user_profile")
-            .with_context("request_id", "abc-123");
+            .with_context("request_id", "abc-123")
+            .with_source(query_error);
 
         let display = format!("{}", service_error);
         let debug = format!("{:?}", service_error);
@@ -642,25 +570,29 @@ mod tests {
     }
 
     #[test]
-    fn test_wrap_methods() {
-        // Test wrap_internal
-        let original =
-            Error::invalid_input("Invalid email format").with_context("email", "invalid@");
-        let wrapped_internal = Error::wrap_internal("Validation failed", original);
-        assert_eq!(wrapped_internal.kind(), ErrorKind::Internal);
-        assert!(wrapped_internal.is_permanent());
+    fn a_constructor_named_for_a_kind_gives_that_kind_and_its_status() {
+        use ErrorKind::*;
+        use ErrorStatus::{Permanent, Temporary};
 
-        // Test wrap_unavailable
-        let original2 = Error::internal("Service error");
-        let wrapped_unavailable = Error::wrap_unavailable("External service down", original2);
-        assert_eq!(wrapped_unavailable.kind(), ErrorKind::Unavailable);
-        assert!(wrapped_unavailable.is_temporary());
+        let made = [
+            (Error::not_found("m"), NotFound, Permanent),
+            (Error::invalid_input("m"), InvalidInput, Permanent),
+            (Error::conflict("m"), Conflict, Temporary),
+            (Error::unavailable("m"), Unavailable, Temporary),
+            (Error::internal("m"), Internal, Permanent),
+            (
+                Error::business_rule_violation("m"),
+                BusinessRuleViolation,
+                Permanent,
+            ),
+            (Error::busy("m"), Busy, Temporary),
+            (Error::unauthorized("m"), Unauthorized, Permanent),
+        ];
 
-        // Test wrap_conflict
-        let original3 = Error::not_found("Resource missing");
-        let wrapped_conflict = Error::wrap_conflict("Concurrent modification detected", original3);
-        assert_eq!(wrapped_conflict.kind(), ErrorKind::Conflict);
-        assert!(wrapped_conflict.is_temporary());
+        for (err, kind, status) in made {
+            assert_eq!(err.kind(), kind);
+            assert_eq!(err.status(), status);
+        }
     }
 
     #[test]
@@ -671,6 +603,8 @@ mod tests {
             .with_operation("get_item")
             .with_source(original);
 
+        assert_eq!(wrapped.kind(), ErrorKind::Internal);
+        assert_eq!(wrapped.status(), ErrorStatus::Permanent);
         assert!(wrapped.source().is_some());
         let source = wrapped.source().unwrap();
         assert!(source.to_string().contains("item not found"));
