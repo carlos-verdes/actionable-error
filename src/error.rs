@@ -544,18 +544,17 @@ fn fmt_external_chain(
     source: &(dyn std::error::Error + 'static),
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
+    const MAX_PRINTED_CAUSES: usize = 5;
+
     writeln!(f, "  Caused by: {:?}", source)?;
 
-    let mut current_source = source.source();
-    let mut depth = 1;
-    while let Some(src) = current_source {
-        writeln!(f, "  {}└─ {:?}", "  ".repeat(depth), src)?;
-        current_source = src.source();
-        depth += 1;
-        if depth > 5 && current_source.is_some() {
-            writeln!(f, "  {}└─ ...", "  ".repeat(depth))?;
-            break;
+    let causes = std::iter::successors(source.source(), |&cause| cause.source());
+    for (depth, cause) in (1..).zip(causes) {
+        let indent = "  ".repeat(depth);
+        if depth > MAX_PRINTED_CAUSES {
+            return writeln!(f, "  {indent}└─ ...");
         }
+        writeln!(f, "  {indent}└─ {cause:?}")?;
     }
     Ok(())
 }
