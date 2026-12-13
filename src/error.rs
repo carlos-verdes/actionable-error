@@ -357,19 +357,8 @@ impl Error {
         self
     }
 
-    /// Attach a source error: an `actionable_error::Error` or any other error type.
-    ///
-    /// # Example
-    /// ```
-    /// # use actionable_error::Error;
-    /// let db_err = Error::unavailable("Connection failed");
-    /// let wrapped = Error::internal("Database operation failed")
-    ///     .with_source(db_err);
-    ///
-    /// let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file missing");
-    /// let wrapped2 = Error::internal("Failed to read file")
-    ///     .with_source(io_err);
-    /// ```
+    /// Attach a source error: an `actionable_error::Error` or any other error type, as in
+    /// [Error Chaining](Error#error-chaining).
     pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
         self.source = Some(Box::new(source));
         self
