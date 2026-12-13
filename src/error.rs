@@ -510,23 +510,25 @@ impl Error {
 
     fn hint(&self) -> Option<&'static str> {
         match (self.kind, self.status) {
-            (ErrorKind::RateLimited, _) => {
+            (_, ErrorStatus::Persistent) => {
+                Some("💡 Multiple retries failed, may need manual intervention")
+            }
+            (ErrorKind::RateLimited, ErrorStatus::Temporary) => {
                 Some("💡 Wait before retrying, consider exponential backoff")
             }
             (ErrorKind::Unavailable, ErrorStatus::Temporary) => {
                 Some("💡 Safe to retry immediately")
             }
-            (ErrorKind::Unavailable, ErrorStatus::Persistent) => {
-                Some("💡 Multiple retries failed, may need manual intervention")
+            (ErrorKind::Busy, ErrorStatus::Temporary) => Some("💡 Not now: try again later"),
+            (ErrorKind::NotFound, ErrorStatus::Permanent) => {
+                Some("💡 Verify the resource identifier is correct")
             }
-            (ErrorKind::NotFound, _) => Some("💡 Verify the resource identifier is correct"),
             (ErrorKind::Unauthorized, _) => Some("💡 Check authentication credentials"),
             (ErrorKind::Forbidden, _) => Some("💡 Insufficient permissions for this operation"),
             (ErrorKind::InvalidInput, _) => Some("💡 Review and fix the request parameters"),
             (ErrorKind::BusinessRuleViolation, _) => {
                 Some("💡 Review business logic and request parameters")
             }
-            (ErrorKind::Busy, _) => Some("💡 Not now: try again later"),
             _ => None,
         }
     }
@@ -918,6 +920,65 @@ mod tests {
     fn a_busy_kind_displays_plainly_and_debugs_with_its_emoji() {
         assert_eq!(format!("{}", ErrorKind::Busy), "Busy");
         assert_eq!(format!("{:?}", ErrorKind::Busy), "⏳ Busy");
+    }
+
+    fn every_kind_with_every_status() -> Vec<Error> {
+        [
+            ErrorKind::NotFound,
+            ErrorKind::InvalidInput,
+            ErrorKind::Conflict,
+            ErrorKind::Unavailable,
+            ErrorKind::Internal,
+            ErrorKind::BusinessRuleViolation,
+            ErrorKind::Unauthorized,
+            ErrorKind::Forbidden,
+            ErrorKind::RateLimited,
+            ErrorKind::Busy,
+        ]
+        .into_iter()
+        .flat_map(|kind| {
+            [
+                Error::permanent(kind, "m"),
+                Error::temporary(kind, "m"),
+                Error::temporary(kind, "m").persist(),
+            ]
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_persistent_error_of_any_kind_hints_that_retries_failed() {
+        for err in every_kind_with_every_status() {
+            let hinted = format!("{err:?}").contains("💡 Multiple retries failed");
+
+            assert_eq!(hinted, err.is_persistent(), "\n{err:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_temporary_error_is_hinted_to_retry() {
+        let hints_to_retry = [
+            "💡 Wait before retrying",
+            "💡 Safe to retry immediately",
+            "💡 Not now: try again later",
+        ];
+
+        for err in every_kind_with_every_status() {
+            let debug = format!("{err:?}");
+            let hinted = hints_to_retry.iter().any(|hint| debug.contains(hint));
+
+            assert!(!hinted || err.is_temporary(), "\n{debug}");
+        }
+    }
+
+    #[test]
+    fn only_a_permanent_not_found_error_is_hinted_to_verify_the_identifier() {
+        for err in every_kind_with_every_status() {
+            let hinted = format!("{err:?}").contains("💡 Verify the resource identifier");
+            let permanent_not_found = err.kind() == ErrorKind::NotFound && err.is_permanent();
+
+            assert_eq!(hinted, permanent_not_found, "\n{err:?}");
+        }
     }
 
     #[test]
