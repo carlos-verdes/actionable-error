@@ -132,6 +132,16 @@ impl fmt::Debug for ErrorKind {
 }
 
 /// Indicates whether an error is worth retrying.
+///
+/// ```
+/// use actionable_error::{Error, ErrorKind, ErrorStatus};
+///
+/// assert_eq!(ErrorKind::Unavailable.usual_status(), ErrorStatus::Temporary);
+///
+/// let down = Error::unavailable("payment service down");
+/// assert_eq!(down.status(), ErrorStatus::Temporary);
+/// assert_eq!(down.persist().status(), ErrorStatus::Persistent);
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ErrorStatus {
     /// Don't retry - the error is permanent (e.g., validation failure, not found)
