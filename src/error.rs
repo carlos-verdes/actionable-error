@@ -194,8 +194,8 @@ impl fmt::Debug for ErrorStatus {
 ///
 /// # Error Chaining
 ///
-/// `with_source()` attaches an `actionable_error::Error` or any other error type. `Debug` prints
-/// every cause once: a cause that is an `actionable_error::Error` in full, with its own operation,
+/// `with_source()` attaches an `actionable_error::Error` or any other error type, and
+/// [`std::error::Error::source`] reads it. `Debug` prints every cause once: a cause that is an `actionable_error::Error` in full, with its own operation,
 /// context and source, and any other cause in one line, as it displays.
 ///
 /// ```
@@ -430,11 +430,6 @@ impl Error {
         &self.context
     }
 
-    /// Get the source error, if any.
-    pub fn source(&self) -> Option<&(dyn std::error::Error + Send + Sync)> {
-        self.source.as_ref().map(|e| e.as_ref())
-    }
-
     /// Get the location where the error was created.
     ///
     /// Call the constructor in a closure, `map_err(|m| Error::unavailable(m))`: passed by name,
@@ -600,6 +595,8 @@ impl std::error::Error for Error {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
+
     use super::*;
 
     #[test]
