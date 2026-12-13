@@ -34,6 +34,8 @@ fn every_constructor_keeps_the_line_of_its_caller() {
         (line!(), Error::business_rule_violation("m")),
         (line!(), Error::busy("m")),
         (line!(), Error::unauthorized("m")),
+        (line!(), Error::forbidden("m")),
+        (line!(), Error::rate_limited("m")),
     ];
 
     for (line, error) in made {

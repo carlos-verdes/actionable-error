@@ -239,6 +239,7 @@ impl Error {
         Self::permanent(ErrorKind::Internal, message)
     }
 
+    /// Create a "business rule violation" error.
     #[track_caller]
     pub fn business_rule_violation(message: impl Into<Cow<'static, str>>) -> Self {
         Self::permanent(ErrorKind::BusinessRuleViolation, message)
@@ -253,9 +254,22 @@ impl Error {
         Self::temporary(ErrorKind::Busy, reason)
     }
 
+    /// Create an "unauthorized" error (authentication missing or invalid).
     #[track_caller]
     pub fn unauthorized(message: impl Into<Cow<'static, str>>) -> Self {
         Self::permanent(ErrorKind::Unauthorized, message)
+    }
+
+    /// Create a "forbidden" error (authenticated, but without permission).
+    #[track_caller]
+    pub fn forbidden(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::permanent(ErrorKind::Forbidden, message)
+    }
+
+    /// Create a "rate limited" error (safe to retry after a delay).
+    #[track_caller]
+    pub fn rate_limited(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::temporary(ErrorKind::RateLimited, message)
     }
 
     /// Set the operation being performed when the error occurred.
@@ -306,6 +320,11 @@ impl Error {
     /// Check if this error is permanent (don't retry).
     pub fn is_permanent(&self) -> bool {
         self.status == ErrorStatus::Permanent
+    }
+
+    /// Get the message, which `Display` hides for an internal error.
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     /// Get the operation being performed, if one was set.
@@ -495,6 +514,8 @@ mod tests {
             Error::business_rule_violation("m"),
             Error::busy("m"),
             Error::unauthorized("m"),
+            Error::forbidden("m"),
+            Error::rate_limited("m"),
         ];
 
         for err in made {
@@ -595,6 +616,8 @@ mod tests {
             ),
             (Error::busy("m"), Busy, Temporary),
             (Error::unauthorized("m"), Unauthorized, Permanent),
+            (Error::forbidden("m"), Forbidden, Permanent),
+            (Error::rate_limited("m"), RateLimited, Temporary),
         ];
 
         for (err, kind, status) in made {
@@ -632,7 +655,7 @@ mod tests {
         assert!(wrapped.source().is_some());
         let source = wrapped.source().unwrap();
 
-        // The source should be a actionable_error::Error with full information
+        // The source should be an actionable_error::Error with full information
         assert!(source.to_string().contains("Service down"));
         // Debug output contains full context
         let source_debug = format!("{:?}", source);
@@ -666,6 +689,14 @@ mod tests {
         assert!(debug.contains("database connection pool exhausted"));
         assert!(debug.contains("acquire_connection"));
         assert!(debug.contains("primary"));
+    }
+
+    #[test]
+    fn message_gives_the_message_display_hides_for_an_internal_error() {
+        let err = Error::internal("database connection pool exhausted");
+
+        assert_eq!(err.message(), "database connection pool exhausted");
+        assert_eq!(format!("{}", err), "Internal server error");
     }
 
     #[test]
