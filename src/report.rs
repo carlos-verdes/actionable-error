@@ -111,27 +111,31 @@ impl Error {
     }
 
     fn hint(&self) -> Option<&'static str> {
-        match (self.kind(), self.status()) {
-            (_, ErrorStatus::Persistent) => {
-                Some("💡 Multiple retries failed, may need manual intervention")
+        let permanent = match self.status() {
+            ErrorStatus::Persistent => {
+                return Some("💡 Multiple retries failed, may need manual intervention")
             }
-            (ErrorKind::RateLimited, ErrorStatus::Temporary) => {
-                Some("💡 Wait before retrying, consider exponential backoff")
+            ErrorStatus::Permanent => true,
+            ErrorStatus::Temporary => false,
+        };
+        let temporary = !permanent;
+
+        match self.kind() {
+            ErrorKind::RateLimited => {
+                temporary.then_some("💡 Wait before retrying, consider exponential backoff")
             }
-            (ErrorKind::Unavailable, ErrorStatus::Temporary) => {
-                Some("💡 Safe to retry immediately")
+            ErrorKind::Unavailable => temporary.then_some("💡 Safe to retry immediately"),
+            ErrorKind::Busy => temporary.then_some("💡 Not now: try again later"),
+            ErrorKind::NotFound => {
+                permanent.then_some("💡 Verify the resource identifier is correct")
             }
-            (ErrorKind::Busy, ErrorStatus::Temporary) => Some("💡 Not now: try again later"),
-            (ErrorKind::NotFound, ErrorStatus::Permanent) => {
-                Some("💡 Verify the resource identifier is correct")
-            }
-            (ErrorKind::Unauthorized, _) => Some("💡 Check authentication credentials"),
-            (ErrorKind::Forbidden, _) => Some("💡 Insufficient permissions for this operation"),
-            (ErrorKind::InvalidInput, _) => Some("💡 Review and fix the request parameters"),
-            (ErrorKind::BusinessRuleViolation, _) => {
+            ErrorKind::Unauthorized => Some("💡 Check authentication credentials"),
+            ErrorKind::Forbidden => Some("💡 Insufficient permissions for this operation"),
+            ErrorKind::InvalidInput => Some("💡 Review and fix the request parameters"),
+            ErrorKind::BusinessRuleViolation => {
                 Some("💡 Review business logic and request parameters")
             }
-            _ => None,
+            ErrorKind::Conflict | ErrorKind::Internal => None,
         }
     }
 }
