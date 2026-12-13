@@ -1023,30 +1023,21 @@ mod tests {
     #[test]
     fn debug_prints_a_source_of_our_own_type_with_its_context_and_hint() {
         let db_error = Error::unavailable("connection timeout").with_context("host", "db:5432");
+        let db_location = db_error.location();
         let service_error = Error::internal("query failed").with_source(db_error);
 
-        let debug_output = format!("{:?}", service_error);
-
-        // Expected log output (location lines vary by line number):
-        //
-        // 🛑 💥 Internal Error query failed
-        //   Location: src/error.rs:XXX:YY
-        //   Caused by:
-        //     🔄 ⚠️ Unavailable connection timeout
-        //       Context:
-        //         • host: db:5432
-        //       Location: src/error.rs:ZZZ:WW
-        //       💡 Safe to retry immediately
-        //
-
-        // Top-level message
-        assert!(debug_output.contains("query failed"));
-        // Source error message and context appear via recursive Debug
-        assert!(debug_output.contains("connection timeout"));
-        assert!(debug_output.contains("db:5432"));
-        // Source chain is labelled
-        assert!(debug_output.contains("Caused by:"));
-        // Hint from the source error kind is present
-        assert!(debug_output.contains("💡 Safe to retry immediately"));
+        let expected = [
+            "🛑 💥 Internal Error query failed",
+            &format!("  Location: {}", service_error.location()),
+            "  Caused by:",
+            "    🔄 ⚠️ Unavailable connection timeout",
+            "      Context:",
+            "        • host: db:5432",
+            &format!("      Location: {db_location}"),
+            "      💡 Safe to retry immediately",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{service_error:?}"), expected);
     }
 }
