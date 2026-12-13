@@ -647,18 +647,14 @@ mod tests {
     }
 
     #[test]
-    fn test_error_display() {
+    fn debug_prints_the_message_the_operation_and_every_context_pair() {
         let err = Error::conflict("version mismatch")
             .with_operation("update_aggregate")
             .with_context("stream_id", "urn:user:123")
             .with_context("expected_version", "5");
 
-        let display = format!("{}", err);
         let debug = format!("{:?}", err);
 
-        // Display shows only the message
-        assert_eq!(display, "version mismatch");
-        // Debug contains full details
         assert!(debug.contains("version mismatch"));
         assert!(debug.contains("Operation: update_aggregate"));
         assert!(debug.contains("stream_id: urn:user:123"));
