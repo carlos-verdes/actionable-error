@@ -6,45 +6,48 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Categorizes errors by what the caller can do about them, not by their origin.
 ///
-/// A new kind breaks no caller: a `match` outside this crate needs a wildcard arm.
+/// Whether to retry is the status of the error, not its kind: ask [`Error::is_temporary`].
+///
+/// A new kind breaks no caller: a `match` outside this crate needs a wildcard arm, so this one,
+/// which names every kind of today, does not compile.
 ///
 /// ```compile_fail,E0004
 /// # use actionable_error::ErrorKind;
-/// fn retry(kind: ErrorKind) -> bool {
+/// fn every_kind_of_today(kind: ErrorKind) {
 ///     match kind {
-///         ErrorKind::Conflict
-///         | ErrorKind::Unavailable
-///         | ErrorKind::RateLimited
-///         | ErrorKind::Busy => true,
 ///         ErrorKind::NotFound
 ///         | ErrorKind::InvalidInput
+///         | ErrorKind::Conflict
+///         | ErrorKind::Unavailable
 ///         | ErrorKind::Internal
 ///         | ErrorKind::BusinessRuleViolation
 ///         | ErrorKind::Unauthorized
-///         | ErrorKind::Forbidden => false,
+///         | ErrorKind::Forbidden
+///         | ErrorKind::RateLimited
+///         | ErrorKind::Busy => {}
 ///     }
 /// }
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// The requested resource was not found. Don't retry.
+    /// The requested resource was not found.
     NotFound,
-    /// Validation failed. The input is invalid. Don't retry without fixing the input.
+    /// Validation failed: the input must be fixed.
     InvalidInput,
-    /// A conflict occurred (e.g., optimistic concurrency check failed). May retry.
+    /// The request conflicts with the current state (e.g., optimistic concurrency check failed).
     Conflict,
-    /// An external dependency is temporarily unavailable. Safe to retry.
+    /// An external dependency is unavailable.
     Unavailable,
-    /// An internal error occurred. Don't retry without investigation.
+    /// An internal error occurred: it needs investigation, not another request.
     Internal,
-    /// A business rule was violated. Don't retry without changing the request.
+    /// A business rule was violated: the request must change.
     BusinessRuleViolation,
     /// Authentication is required but missing or invalid.
     Unauthorized,
     /// The authenticated user doesn't have permission for this operation.
     Forbidden,
-    /// Too many requests, rate limit exceeded. Safe to retry after delay.
+    /// Too many requests: the rate limit was exceeded.
     RateLimited,
     /// Not now: a command middleware stopped the command, and the same command may
     /// succeed later (maintenance mode, for one). Not a failure. Safe to retry later.
@@ -70,6 +73,27 @@ impl fmt::Display for ErrorKind {
 }
 
 impl ErrorKind {
+    /// The status an error of this kind has unless its author says otherwise: `Conflict`,
+    /// `Unavailable`, `RateLimited` and `Busy` are temporary (safe to retry), every other kind is
+    /// permanent (don't retry).
+    ///
+    /// The named constructors, such as [`Error::not_found`], give this status; [`Error::temporary`],
+    /// [`Error::permanent`] and [`Error::new`] give another.
+    pub fn usual_status(self) -> ErrorStatus {
+        match self {
+            ErrorKind::Conflict
+            | ErrorKind::Unavailable
+            | ErrorKind::RateLimited
+            | ErrorKind::Busy => ErrorStatus::Temporary,
+            ErrorKind::NotFound
+            | ErrorKind::InvalidInput
+            | ErrorKind::Internal
+            | ErrorKind::BusinessRuleViolation
+            | ErrorKind::Unauthorized
+            | ErrorKind::Forbidden => ErrorStatus::Permanent,
+        }
+    }
+
     fn emoji(self) -> &'static str {
         match self {
             ErrorKind::NotFound => "\u{1F50D}",
@@ -180,6 +204,9 @@ pub struct Error {
 
 impl Error {
     /// Create a new error with the given kind, status, and message.
+    ///
+    /// For an error whose status is not the [usual one](ErrorKind::usual_status) of its kind; the
+    /// constructor named for the kind, such as [`Error::not_found`], gives the usual one.
     #[track_caller]
     pub fn new(
         kind: ErrorKind,
@@ -197,52 +224,73 @@ impl Error {
         }
     }
 
-    /// Create a permanent error (don't retry).
+    /// Create a permanent error (don't retry) of a kind that is [usually](ErrorKind::usual_status)
+    /// temporary: a conflict that no retry settles, such as a name that is already taken.
+    ///
+    /// ```
+    /// # use actionable_error::{Error, ErrorKind};
+    /// let taken = Error::permanent(ErrorKind::Conflict, "the name is already taken");
+    ///
+    /// assert!(taken.is_permanent());
+    /// ```
     #[track_caller]
     pub fn permanent(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(kind, ErrorStatus::Permanent, message)
     }
 
-    /// Create a temporary error (safe to retry).
+    /// Create a temporary error (safe to retry) of a kind that is [usually](ErrorKind::usual_status)
+    /// permanent: a read just after a write, where the read model is behind, is not found yet.
+    ///
+    /// ```
+    /// # use actionable_error::{Error, ErrorKind};
+    /// let behind = Error::temporary(ErrorKind::NotFound, "the order is not in the read model yet");
+    ///
+    /// assert!(behind.is_temporary());
+    /// ```
     #[track_caller]
     pub fn temporary(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(kind, ErrorStatus::Temporary, message)
     }
 
+    #[track_caller]
+    fn usual(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(kind, kind.usual_status(), message)
+    }
+
     /// Create a "not found" error.
     #[track_caller]
     pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::permanent(ErrorKind::NotFound, message)
+        Self::usual(ErrorKind::NotFound, message)
     }
 
     /// Create an "invalid input" error.
     #[track_caller]
     pub fn invalid_input(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::permanent(ErrorKind::InvalidInput, message)
+        Self::usual(ErrorKind::InvalidInput, message)
     }
 
     /// Create a "conflict" error (e.g., optimistic concurrency failure).
     #[track_caller]
     pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(ErrorKind::Conflict, ErrorStatus::Temporary, message)
+        Self::usual(ErrorKind::Conflict, message)
     }
 
     /// Create an "unavailable" error (external dependency temporarily down).
     #[track_caller]
     pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::temporary(ErrorKind::Unavailable, message)
+        Self::usual(ErrorKind::Unavailable, message)
     }
 
     /// Create an "internal" error (unexpected, needs investigation).
     #[track_caller]
     pub fn internal(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::permanent(ErrorKind::Internal, message)
+        Self::usual(ErrorKind::Internal, message)
     }
 
     /// Create a "business rule violation" error.
     #[track_caller]
     pub fn business_rule_violation(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::permanent(ErrorKind::BusinessRuleViolation, message)
+        Self::usual(ErrorKind::BusinessRuleViolation, message)
     }
 
     /// Create a "busy" error: not now, the same command may succeed later.
@@ -251,25 +299,25 @@ impl Error {
     /// middleware's reason as its message. Temporary, so it is safe to retry later.
     #[track_caller]
     pub fn busy(reason: impl Into<Cow<'static, str>>) -> Self {
-        Self::temporary(ErrorKind::Busy, reason)
+        Self::usual(ErrorKind::Busy, reason)
     }
 
     /// Create an "unauthorized" error (authentication missing or invalid).
     #[track_caller]
     pub fn unauthorized(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::permanent(ErrorKind::Unauthorized, message)
+        Self::usual(ErrorKind::Unauthorized, message)
     }
 
     /// Create a "forbidden" error (authenticated, but without permission).
     #[track_caller]
     pub fn forbidden(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::permanent(ErrorKind::Forbidden, message)
+        Self::usual(ErrorKind::Forbidden, message)
     }
 
-    /// Create a "rate limited" error (safe to retry after a delay).
+    /// Create a "rate limited" error (too many requests).
     #[track_caller]
     pub fn rate_limited(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::temporary(ErrorKind::RateLimited, message)
+        Self::usual(ErrorKind::RateLimited, message)
     }
 
     /// Set the operation being performed when the error occurred.
@@ -599,11 +647,11 @@ mod tests {
     }
 
     #[test]
-    fn a_constructor_named_for_a_kind_gives_that_kind_and_its_status() {
+    fn the_constructor_named_for_a_kind_gives_that_kind_and_its_usual_status() {
         use ErrorKind::*;
         use ErrorStatus::{Permanent, Temporary};
 
-        let made = [
+        let every_kind = [
             (Error::not_found("m"), NotFound, Permanent),
             (Error::invalid_input("m"), InvalidInput, Permanent),
             (Error::conflict("m"), Conflict, Temporary),
@@ -614,16 +662,26 @@ mod tests {
                 BusinessRuleViolation,
                 Permanent,
             ),
-            (Error::busy("m"), Busy, Temporary),
             (Error::unauthorized("m"), Unauthorized, Permanent),
             (Error::forbidden("m"), Forbidden, Permanent),
             (Error::rate_limited("m"), RateLimited, Temporary),
+            (Error::busy("m"), Busy, Temporary),
         ];
 
-        for (err, kind, status) in made {
+        for (err, kind, usual_status) in every_kind {
+            assert_eq!(kind.usual_status(), usual_status);
             assert_eq!(err.kind(), kind);
-            assert_eq!(err.status(), status);
+            assert_eq!(err.status(), kind.usual_status());
         }
+    }
+
+    #[test]
+    fn the_author_of_an_error_may_give_a_status_that_is_not_the_usual_one_of_its_kind() {
+        let behind = Error::temporary(ErrorKind::NotFound, "not in the read model yet");
+        let taken = Error::permanent(ErrorKind::Conflict, "the name is already taken");
+
+        assert_eq!(behind.status(), ErrorStatus::Temporary);
+        assert_eq!(taken.status(), ErrorStatus::Permanent);
     }
 
     #[test]
