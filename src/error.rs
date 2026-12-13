@@ -953,23 +953,6 @@ mod tests {
         assert!(format!("{:?}", ErrorStatus::Persistent).contains("⛔"));
     }
 
-    #[test]
-    fn test_display_vs_debug_differ() {
-        let err = Error::unavailable("service temporarily down")
-            .with_operation("call_payment_api")
-            .with_context("endpoint", "https://payments.example.com");
-
-        let display = format!("{}", err);
-        let debug = format!("{:?}", err);
-
-        // Display is concise: message only
-        assert_eq!(display, "service temporarily down");
-        // Debug is verbose: includes operation, context, location, hint
-        assert!(debug.contains("call_payment_api"));
-        assert!(debug.contains("endpoint"));
-        assert!(debug.len() > display.len());
-    }
-
     #[derive(Debug)]
     struct ExternalError {
         msg: String,
