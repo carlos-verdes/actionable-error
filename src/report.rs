@@ -50,6 +50,7 @@ impl fmt::Debug for Error {
         self.fmt_operation(f)?;
         self.fmt_context(f)?;
         self.fmt_location(f)?;
+        self.fmt_retry_after(f)?;
         self.fmt_causes(f)?;
         self.fmt_hint(f)
     }
@@ -85,6 +86,13 @@ impl Error {
 
     fn fmt_location(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "  Location: {}", self.location())
+    }
+
+    fn fmt_retry_after(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(delay) = self.retry_after() {
+            writeln!(f, "  Retry after: {:?}", delay)?;
+        }
+        Ok(())
     }
 
     fn fmt_causes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -201,6 +209,31 @@ mod tests {
         assert!(debug.contains("Operation: update_aggregate"));
         assert!(debug.contains("stream_id: urn:user:123"));
         assert!(debug.contains("expected_version: 5"));
+    }
+
+    #[test]
+    fn debug_prints_the_delay_before_a_retry_between_the_location_and_the_causes() {
+        let err = Error::rate_limited("quota exceeded")
+            .with_retry_after(std::time::Duration::from_secs(30))
+            .with_source(std::io::Error::other("429 from upstream"));
+
+        let expected = [
+            "🔄 ⏱️ Rate Limited quota exceeded",
+            &format!("  Location: {}", err.location()),
+            "  Retry after: 30s",
+            "  Caused by: 429 from upstream",
+            "  💡 Wait before retrying, consider exponential backoff",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn debug_prints_no_delay_before_a_retry_for_an_error_that_carries_none() {
+        let err = Error::rate_limited("quota exceeded");
+
+        assert!(!format!("{err:?}").contains("Retry after:"));
     }
 
     #[test]

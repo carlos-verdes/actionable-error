@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
+use std::time::Duration;
 
 /// The result of an operation that fails with an [`Error`].
 ///
@@ -197,6 +198,8 @@ pub struct Error {
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     /// Location where the error was created (file:line:column)
     location: &'static Location<'static>,
+    /// How long to wait before a retry, which only a temporary error says
+    retry_after: Option<Duration>,
 }
 
 impl Error {
@@ -220,6 +223,7 @@ impl Error {
             context: Vec::new(),
             source: None,
             location: Location::caller(),
+            retry_after: None,
         }
     }
 
@@ -343,10 +347,38 @@ impl Error {
         self
     }
 
+    /// Say how long to wait before a retry: for any temporary error whose author knows, such as a
+    /// rate limit that names its delay or a maintenance window that names its end.
+    ///
+    /// A permanent or persistent error is returned unchanged, with no delay.
+    ///
+    /// ```
+    /// # use actionable_error::Error;
+    /// use std::time::Duration;
+    ///
+    /// let limited = Error::rate_limited("quota exceeded, retry after 30 seconds")
+    ///     .with_retry_after(Duration::from_secs(30));
+    /// let maintenance = Error::busy("maintenance for the next 15 minutes")
+    ///     .with_retry_after(Duration::from_secs(15 * 60));
+    /// let missing = Error::not_found("user not found")
+    ///     .with_retry_after(Duration::from_secs(30));
+    ///
+    /// assert_eq!(limited.retry_after(), Some(Duration::from_secs(30)));
+    /// assert_eq!(maintenance.retry_after(), Some(Duration::from_secs(15 * 60)));
+    /// assert_eq!(missing.retry_after(), None);
+    /// ```
+    pub fn with_retry_after(mut self, delay: Duration) -> Self {
+        if self.status == ErrorStatus::Temporary {
+            self.retry_after = Some(delay);
+        }
+        self
+    }
+
     /// Mark a temporary error as persistent: for the code that retried it and gave up.
     ///
     /// A permanent or persistent error is returned unchanged. This crate retries nothing itself,
-    /// and nothing else makes a persistent error.
+    /// and nothing else makes a persistent error. A persistent error carries no delay before a
+    /// retry: the one given with [`Error::with_retry_after`] is dropped.
     ///
     /// ```
     /// # use actionable_error::Error;
@@ -359,6 +391,7 @@ impl Error {
     pub fn persist(mut self) -> Self {
         if self.status == ErrorStatus::Temporary {
             self.status = ErrorStatus::Persistent;
+            self.retry_after = None;
         }
         self
     }
@@ -386,6 +419,12 @@ impl Error {
     /// Check if this error is persistent (was retried and still fails).
     pub fn is_persistent(&self) -> bool {
         self.status == ErrorStatus::Persistent
+    }
+
+    /// Get how long to wait before a retry, when the author of the error said: any temporary
+    /// error may carry it, with [`Error::with_retry_after`], and no other error does.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
     }
 
     /// Get the message, which `Display` hides for an internal error.
@@ -566,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn persist_keeps_everything_but_the_status() {
+    fn persist_keeps_everything_but_the_status_and_the_delay_before_a_retry() {
         let temporary = Error::unavailable("payment service down")
             .with_operation("charge")
             .with_context("order", 42)
@@ -581,6 +620,66 @@ mod tests {
         assert_eq!(persistent.context(), [("order", "42".to_string())]);
         assert!(format!("{:?}", persistent.source()).contains("connection refused"));
         assert_eq!(persistent.location(), location);
+    }
+
+    #[test]
+    fn an_error_carries_no_delay_before_a_retry_by_default() {
+        let made = [
+            Error::new(ErrorKind::RateLimited, "m"),
+            Error::temporary(ErrorKind::NotFound, "m"),
+            Error::rate_limited("m"),
+            Error::busy("m"),
+            Error::unavailable("m"),
+        ];
+
+        for err in made {
+            assert_eq!(err.retry_after(), None);
+        }
+    }
+
+    #[test]
+    fn a_temporary_error_of_any_kind_keeps_the_delay_before_a_retry() {
+        let delay = Duration::from_secs(30);
+        let temporary = [
+            Error::rate_limited("m"),
+            Error::busy("m"),
+            Error::unavailable("m"),
+            Error::temporary(ErrorKind::NotFound, "m"),
+        ];
+
+        for err in temporary {
+            let err = err.with_retry_after(delay);
+
+            assert_eq!(err.retry_after(), Some(delay));
+            assert_eq!(err.status(), ErrorStatus::Temporary);
+        }
+    }
+
+    #[test]
+    fn a_permanent_error_ignores_a_delay_before_a_retry() {
+        let err = Error::not_found("user not found").with_retry_after(Duration::from_secs(30));
+
+        assert_eq!(err.retry_after(), None);
+        assert_eq!(err.status(), ErrorStatus::Permanent);
+    }
+
+    #[test]
+    fn a_persistent_error_ignores_a_delay_before_a_retry() {
+        let err = Error::unavailable("payment service down")
+            .persist()
+            .with_retry_after(Duration::from_secs(30));
+
+        assert_eq!(err.retry_after(), None);
+        assert_eq!(err.status(), ErrorStatus::Persistent);
+    }
+
+    #[test]
+    fn persist_drops_the_delay_before_a_retry() {
+        let err = Error::rate_limited("quota exceeded")
+            .with_retry_after(Duration::from_secs(30))
+            .persist();
+
+        assert_eq!(err.retry_after(), None);
     }
 
     #[test]
