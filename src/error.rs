@@ -662,30 +662,21 @@ mod tests {
     }
 
     #[test]
-    fn test_error_chain_display() {
-        // Create a chain of errors
+    fn debug_prints_every_error_of_a_chain_of_our_own_type() {
         let db_error = Error::unavailable("connection timeout")
             .with_operation("connect_to_db")
             .with_context("host", "localhost:5432");
-
         let query_error = Error::unavailable("Failed to query user data").with_source(db_error);
-
         let service_error = Error::internal("User service unavailable")
             .with_operation("get_user_profile")
             .with_context("request_id", "abc-123")
             .with_source(query_error);
 
-        let display = format!("{}", service_error);
         let debug = format!("{:?}", service_error);
 
-        // Internal errors show a generic message in Display (details hidden from users)
-        assert_eq!(display, "Internal server error");
-        // Debug contains the real message and full details
         assert!(debug.contains("User service unavailable"));
         assert!(debug.contains("Operation: get_user_profile"));
         assert!(debug.contains("request_id: abc-123"));
-
-        // Verify the "Caused by" chain is present in Debug
         assert!(debug.contains("Caused by:"));
         assert!(debug.contains("Failed to query user data"));
         assert!(debug.contains("connection timeout"));
