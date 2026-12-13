@@ -194,9 +194,10 @@ impl fmt::Debug for ErrorStatus {
 ///
 /// # Error Chaining
 ///
-/// `with_source()` attaches an `actionable_error::Error` or any other error type, and
-/// [`std::error::Error::source`] reads it. `Debug` prints every cause once: a cause that is an `actionable_error::Error` in full, with its own operation,
-/// context and source, and any other cause in one line, as it displays.
+/// `with_source()` attaches an `actionable_error::Error`, any other error type or an error that is
+/// already boxed, and [`std::error::Error::source`] reads it. `Debug` prints every cause once: a
+/// cause that is an `actionable_error::Error` in full, with its own operation, context and source,
+/// and any other cause in one line, as it displays.
 ///
 /// ```
 /// # use actionable_error::Error;
@@ -213,6 +214,11 @@ impl fmt::Debug for ErrorStatus {
 /// let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "config missing");
 /// let config_error = Error::internal("Failed to read config")
 ///     .with_source(io_err);
+///
+/// // And with an error that is already boxed
+/// let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(std::fmt::Error);
+/// let report_error = Error::internal("Failed to write the report")
+///     .with_source(boxed);
 /// ```
 pub struct Error {
     /// What kind of error occurred - guides the caller's response
@@ -363,10 +369,13 @@ impl Error {
         self
     }
 
-    /// Attach a source error: an `actionable_error::Error` or any other error type, as in
-    /// [Error Chaining](Error#error-chaining).
-    pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
-        self.source = Some(Box::new(source));
+    /// Attach a source error: an `actionable_error::Error`, any other error type or an error that
+    /// is already boxed, as in [Error Chaining](Error#error-chaining).
+    pub fn with_source(
+        mut self,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        self.source = Some(source.into());
         self
     }
 
@@ -803,6 +812,39 @@ mod tests {
         assert!(wrapped.source().is_some());
         let source = wrapped.source().unwrap();
         assert!(source.to_string().contains("item not found"));
+    }
+
+    #[test]
+    fn an_error_that_is_already_boxed_can_be_a_source() {
+        let boxed: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(std::io::Error::other("disk full"));
+
+        let err = Error::internal("Failed to persist event").with_source(boxed);
+
+        assert_eq!(
+            err.source().map(ToString::to_string).as_deref(),
+            Some("disk full")
+        );
+    }
+
+    #[test]
+    fn our_error_given_already_boxed_is_still_printed_nested() {
+        let db_error = Error::unavailable("connection timeout");
+        let db_location = db_error.location();
+        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(db_error);
+        let service_error = Error::internal("query failed").with_source(boxed);
+
+        let expected = [
+            "🛑 💥 Internal Error query failed",
+            &format!("  Location: {}", service_error.location()),
+            "  Caused by:",
+            "    🔄 ⚠️ Unavailable connection timeout",
+            &format!("      Location: {db_location}"),
+            "      💡 Safe to retry immediately",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{service_error:?}"), expected);
     }
 
     #[test]
