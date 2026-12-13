@@ -970,23 +970,19 @@ mod tests {
         assert!(debug.len() > display.len());
     }
 
-    // ---------------------------------------------------------------------------
-    // Helper: a minimal external error type with an arbitrary source chain,
-    // used to test chain-walk behaviour independently of actionable_error::Error.
-    // ---------------------------------------------------------------------------
     #[derive(Debug)]
-    struct ChainedError {
+    struct ExternalError {
         msg: String,
         cause: Option<Box<dyn std::error::Error + Send + Sync>>,
     }
 
-    impl fmt::Display for ChainedError {
+    impl fmt::Display for ExternalError {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "{}", self.msg)
         }
     }
 
-    impl std::error::Error for ChainedError {
+    impl std::error::Error for ExternalError {
         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
             self.cause.as_ref().map(|e| e.as_ref() as _)
         }
@@ -995,11 +991,11 @@ mod tests {
     #[test]
     fn test_debug_chain_walk_shows_external_nested_causes() {
         // Two-level external error chain: mid wraps root
-        let root = ChainedError {
+        let root = ExternalError {
             msg: "root: disk full".into(),
             cause: None,
         };
-        let mid = ChainedError {
+        let mid = ExternalError {
             msg: "mid: write failed".into(),
             cause: Some(Box::new(root)),
         };
@@ -1017,14 +1013,14 @@ mod tests {
         assert!(debug.contains("└─"));
     }
 
-    fn an_external_error_with_causes(causes: u32) -> ChainedError {
+    fn an_external_error_with_causes(causes: u32) -> ExternalError {
         if causes == 0 {
-            ChainedError {
+            ExternalError {
                 msg: "root".into(),
                 cause: None,
             }
         } else {
-            ChainedError {
+            ExternalError {
                 msg: format!("level {causes}"),
                 cause: Some(Box::new(an_external_error_with_causes(causes - 1))),
             }
@@ -1038,7 +1034,7 @@ mod tests {
         let debug = format!("{:?}", err);
 
         // Five causes are printed, then the truncation marker
-        assert_eq!(debug.matches("└─ ChainedError").count(), 5);
+        assert_eq!(debug.matches("└─ ExternalError").count(), 5);
         assert!(debug.contains("└─ ..."));
     }
 
@@ -1048,7 +1044,7 @@ mod tests {
             Error::internal("top-level failure").with_source(an_external_error_with_causes(5));
         let debug = format!("{:?}", err);
 
-        assert_eq!(debug.matches("└─ ChainedError").count(), 5);
+        assert_eq!(debug.matches("└─ ExternalError").count(), 5);
         assert!(!debug.contains("└─ ..."));
     }
 
@@ -1058,7 +1054,7 @@ mod tests {
             Error::internal("top-level failure").with_source(an_external_error_with_causes(6));
         let debug = format!("{:?}", err);
 
-        assert_eq!(debug.matches("└─ ChainedError").count(), 5);
+        assert_eq!(debug.matches("└─ ExternalError").count(), 5);
         assert!(debug.contains("└─ ..."));
     }
 
