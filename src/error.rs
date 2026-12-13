@@ -44,6 +44,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// }
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[deny(clippy::exhaustive_enums)]
 #[non_exhaustive]
 pub enum ErrorKind {
     /// The requested resource was not found.
