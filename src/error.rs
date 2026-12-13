@@ -95,7 +95,7 @@ impl ErrorKind {
     ///
     /// [`Error::new`] and the named constructors, such as [`Error::not_found`], give this status;
     /// [`Error::temporary`] and [`Error::permanent`] give another.
-    pub fn usual_status(self) -> ErrorStatus {
+    pub fn default_status(self) -> ErrorStatus {
         match self {
             ErrorKind::Conflict
             | ErrorKind::Unavailable
@@ -116,7 +116,7 @@ impl ErrorKind {
 /// ```
 /// use actionable_error::{Error, ErrorKind, ErrorStatus};
 ///
-/// assert_eq!(ErrorKind::Unavailable.usual_status(), ErrorStatus::Temporary);
+/// assert_eq!(ErrorKind::Unavailable.default_status(), ErrorStatus::Temporary);
 ///
 /// let down = Error::unavailable("payment service down");
 /// assert_eq!(down.status(), ErrorStatus::Temporary);
@@ -200,8 +200,8 @@ pub struct Error {
 }
 
 impl Error {
-    /// Create an error of the given kind, with the [usual status](ErrorKind::usual_status) of that
-    /// kind: what the constructor named for a kind, such as [`Error::not_found`], gives.
+    /// Create an error of the given kind, with the [default status](ErrorKind::default_status) of
+    /// that kind: what the constructor named for a kind, such as [`Error::not_found`], gives.
     ///
     /// ```
     /// # use actionable_error::{Error, ErrorKind};
@@ -214,7 +214,7 @@ impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             kind,
-            status: kind.usual_status(),
+            status: kind.default_status(),
             message: message.into(),
             operation: None,
             context: Vec::new(),
@@ -223,8 +223,9 @@ impl Error {
         }
     }
 
-    /// Create a permanent error (don't retry) of a kind that is [usually](ErrorKind::usual_status)
-    /// temporary: a conflict that no retry settles, such as a name that is already taken.
+    /// Create a permanent error (don't retry) of a kind that is temporary
+    /// [by default](ErrorKind::default_status): a conflict that no retry settles, such as a name
+    /// that is already taken.
     ///
     /// ```
     /// # use actionable_error::{Error, ErrorKind};
@@ -240,8 +241,9 @@ impl Error {
         }
     }
 
-    /// Create a temporary error (safe to retry) of a kind that is [usually](ErrorKind::usual_status)
-    /// permanent: a read just after a write, where the read model is behind, is not found yet.
+    /// Create a temporary error (safe to retry) of a kind that is permanent
+    /// [by default](ErrorKind::default_status): a read just after a write, where the read model is
+    /// behind, is not found yet.
     ///
     /// ```
     /// # use actionable_error::{Error, ErrorKind};
@@ -499,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn the_constructor_named_for_a_kind_gives_that_kind_and_its_usual_status() {
+    fn the_constructor_named_for_a_kind_gives_that_kind_and_its_default_status() {
         use ErrorKind::*;
         use ErrorStatus::{Permanent, Temporary};
 
@@ -520,16 +522,16 @@ mod tests {
             (Error::busy("m"), Busy, Temporary),
         ];
 
-        for (err, kind, usual_status) in every_kind {
-            assert_eq!(kind.usual_status(), usual_status);
+        for (err, kind, default_status) in every_kind {
+            assert_eq!(kind.default_status(), default_status);
             assert_eq!(err.kind(), kind);
-            assert_eq!(err.status(), usual_status);
-            assert_eq!(Error::new(kind, "m").status(), usual_status);
+            assert_eq!(err.status(), default_status);
+            assert_eq!(Error::new(kind, "m").status(), default_status);
         }
     }
 
     #[test]
-    fn the_author_of_an_error_may_give_a_status_that_is_not_the_usual_one_of_its_kind() {
+    fn the_author_of_an_error_may_give_a_status_that_is_not_the_default_of_its_kind() {
         let behind = Error::temporary(ErrorKind::NotFound, "not in the read model yet");
         let taken = Error::permanent(ErrorKind::Conflict, "the name is already taken");
 
