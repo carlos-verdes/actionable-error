@@ -37,7 +37,7 @@ pub enum ErrorKind {
     InvalidInput,
     /// The request conflicts with the current state (e.g., optimistic concurrency check failed).
     Conflict,
-    /// An external dependency is unavailable.
+    /// Something the service depends on failed or cannot be reached.
     Unavailable,
     /// An internal error occurred: it needs investigation, not another request.
     Internal,
@@ -49,8 +49,8 @@ pub enum ErrorKind {
     Forbidden,
     /// Too many requests: the rate limit was exceeded.
     RateLimited,
-    /// Not now: a command middleware stopped the command, and the same command may
-    /// succeed later (maintenance mode, for one). Not a failure. Safe to retry later.
+    /// Nothing is broken: the service chose not to do this now (maintenance mode, the work is
+    /// already running, a lock is held). The same request may succeed later.
     Busy,
 }
 
@@ -275,7 +275,7 @@ impl Error {
         Self::usual(ErrorKind::Conflict, message)
     }
 
-    /// Create an "unavailable" error (external dependency temporarily down).
+    /// Create an "unavailable" error (something the service depends on failed or cannot be reached).
     #[track_caller]
     pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
         Self::usual(ErrorKind::Unavailable, message)
@@ -293,10 +293,9 @@ impl Error {
         Self::usual(ErrorKind::BusinessRuleViolation, message)
     }
 
-    /// Create a "busy" error: not now, the same command may succeed later.
+    /// Create a "busy" error: nothing is broken, and the same request may succeed later.
     ///
-    /// What a command middleware's `Busy` answer reaches the caller as, carrying the
-    /// middleware's reason as its message. Temporary, so it is safe to retry later.
+    /// The message is the reason the service does not do it now.
     #[track_caller]
     pub fn busy(reason: impl Into<Cow<'static, str>>) -> Self {
         Self::usual(ErrorKind::Busy, reason)
@@ -487,7 +486,7 @@ impl Error {
             (ErrorKind::BusinessRuleViolation, _) => {
                 Some("💡 Review business logic and request parameters")
             }
-            (ErrorKind::Busy, _) => Some("💡 Not now: try the same command again later"),
+            (ErrorKind::Busy, _) => Some("💡 Not now: try again later"),
             _ => None,
         }
     }
@@ -848,7 +847,7 @@ mod tests {
         let debug = format!("{:?}", Error::busy("maintenance in progress"));
 
         assert!(debug.contains("⏳ Busy maintenance in progress"));
-        assert!(debug.contains("💡 Not now: try the same command again later"));
+        assert!(debug.contains("💡 Not now: try again later"));
     }
 
     #[test]
