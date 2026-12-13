@@ -2,6 +2,21 @@ use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
 
+/// The result of an operation that fails with an [`Error`].
+///
+/// ```
+/// use actionable_error::{Error, ErrorKind, Result};
+///
+/// fn find_user(id: u32) -> Result<&'static str> {
+///     match id {
+///         1 => Ok("Ada"),
+///         _ => Err(Error::not_found("user not found")),
+///     }
+/// }
+///
+/// assert_eq!(find_user(1).unwrap(), "Ada");
+/// assert_eq!(find_user(2).unwrap_err().kind(), ErrorKind::NotFound);
+/// ```
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Categorizes errors by what the caller can do about them, not by their origin.
