@@ -123,7 +123,8 @@ pub enum ErrorStatus {
     Permanent,
     /// Safe to retry - the error is temporary (e.g., network timeout, rate limit)
     Temporary,
-    /// Was retried but still failing - escalate or give up
+    /// Was retried but still failing - escalate or give up. The code that retried a temporary
+    /// error and gave up marks it with [`Error::persist`].
     Persistent,
 }
 
@@ -349,6 +350,25 @@ impl Error {
         self
     }
 
+    /// Mark a temporary error as persistent: for the code that retried it and gave up.
+    ///
+    /// A permanent or persistent error is returned unchanged. This crate retries nothing itself.
+    ///
+    /// ```
+    /// # use actionable_error::Error;
+    /// let down = Error::unavailable("payment service down");
+    /// // retried, and it still fails
+    /// let gave_up = down.persist();
+    ///
+    /// assert!(gave_up.is_persistent());
+    /// ```
+    pub fn persist(mut self) -> Self {
+        if self.status == ErrorStatus::Temporary {
+            self.status = ErrorStatus::Persistent;
+        }
+        self
+    }
+
     /// Get the error kind.
     pub fn kind(&self) -> ErrorKind {
         self.kind
@@ -367,6 +387,11 @@ impl Error {
     /// Check if this error is permanent (don't retry).
     pub fn is_permanent(&self) -> bool {
         self.status == ErrorStatus::Permanent
+    }
+
+    /// Check if this error is persistent (was retried and still fails).
+    pub fn is_persistent(&self) -> bool {
+        self.status == ErrorStatus::Persistent
     }
 
     /// Get the message, which `Display` hides for an internal error.
@@ -681,6 +706,58 @@ mod tests {
 
         assert_eq!(behind.status(), ErrorStatus::Temporary);
         assert_eq!(taken.status(), ErrorStatus::Permanent);
+    }
+
+    #[test]
+    fn a_temporary_error_persisted_is_persistent() {
+        let err = Error::unavailable("payment service down").persist();
+
+        assert_eq!(err.status(), ErrorStatus::Persistent);
+        assert!(err.is_persistent());
+        assert!(!err.is_temporary());
+    }
+
+    #[test]
+    fn a_permanent_error_persisted_stays_permanent() {
+        let err = Error::not_found("user not found").persist();
+
+        assert_eq!(err.status(), ErrorStatus::Permanent);
+        assert!(!err.is_persistent());
+    }
+
+    #[test]
+    fn a_persistent_error_persisted_stays_persistent() {
+        let err = Error::unavailable("payment service down")
+            .persist()
+            .persist();
+
+        assert_eq!(err.status(), ErrorStatus::Persistent);
+    }
+
+    #[test]
+    fn persist_keeps_everything_but_the_status() {
+        let temporary = Error::unavailable("payment service down")
+            .with_operation("charge")
+            .with_context("order", 42)
+            .with_source(Error::internal("connection refused"));
+        let location = temporary.location();
+
+        let persistent = temporary.persist();
+
+        assert_eq!(persistent.kind(), ErrorKind::Unavailable);
+        assert_eq!(persistent.message(), "payment service down");
+        assert_eq!(persistent.operation(), Some("charge"));
+        assert_eq!(persistent.context(), [("order", "42".to_string())]);
+        assert!(format!("{:?}", persistent.source()).contains("connection refused"));
+        assert_eq!(persistent.location(), location);
+    }
+
+    #[test]
+    fn debug_hints_that_retries_failed_for_a_persistent_unavailable_error() {
+        let debug = format!("{:?}", Error::unavailable("payment service down").persist());
+
+        assert!(debug.contains("⛔ ⚠️ Unavailable payment service down"));
+        assert!(debug.contains("💡 Multiple retries failed, may need manual intervention"));
     }
 
     #[test]
