@@ -169,7 +169,7 @@ pub struct Error {
     /// Human-readable error message
     message: Cow<'static, str>,
     /// The operation that was being performed
-    operation: &'static str,
+    operation: Option<&'static str>,
     /// Additional context as key-value pairs
     context: Vec<(&'static str, String)>,
     /// The underlying error, if any (type-erased for flexibility)
@@ -190,7 +190,7 @@ impl Error {
             kind,
             status,
             message: message.into(),
-            operation: "",
+            operation: None,
             context: Vec::new(),
             source: None,
             location: Location::caller(),
@@ -260,7 +260,7 @@ impl Error {
 
     /// Set the operation being performed when the error occurred.
     pub fn with_operation(mut self, operation: &'static str) -> Self {
-        self.operation = operation;
+        self.operation = Some(operation);
         self
     }
 
@@ -308,8 +308,8 @@ impl Error {
         self.status == ErrorStatus::Permanent
     }
 
-    /// Get the operation being performed.
-    pub fn operation(&self) -> &str {
+    /// Get the operation being performed, if one was set.
+    pub fn operation(&self) -> Option<&'static str> {
         self.operation
     }
 
@@ -365,8 +365,8 @@ impl Error {
     }
 
     fn fmt_operation(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.operation.is_empty() {
-            writeln!(f, "  Operation: {}", self.operation)?;
+        if let Some(operation) = self.operation {
+            writeln!(f, "  Operation: {}", operation)?;
         }
         Ok(())
     }
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(err.status(), ErrorStatus::Permanent);
         assert!(err.is_permanent());
         assert!(!err.is_temporary());
-        assert_eq!(err.operation(), "fetch_user");
+        assert_eq!(err.operation(), Some("fetch_user"));
         assert_eq!(err.context().len(), 1);
     }
 
@@ -502,6 +502,14 @@ mod tests {
             assert_eq!(err.context.capacity(), 0);
             assert!(err.source.is_none());
         }
+    }
+
+    #[test]
+    fn an_error_with_no_operation_set_has_none_and_debug_prints_no_operation() {
+        let err = Error::not_found("user not found");
+
+        assert_eq!(err.operation(), None);
+        assert!(!format!("{:?}", err).contains("Operation:"));
     }
 
     #[test]
