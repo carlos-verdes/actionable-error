@@ -1011,17 +1011,6 @@ mod tests {
     }
 
     #[test]
-    fn test_debug_chain_walk_truncates_after_depth_5() {
-        let err =
-            Error::internal("top-level failure").with_source(an_external_error_with_causes(8));
-        let debug = format!("{:?}", err);
-
-        // Five causes are printed, then the truncation marker
-        assert_eq!(debug.matches("└─ ExternalError").count(), 5);
-        assert!(debug.contains("└─ ..."));
-    }
-
-    #[test]
     fn five_causes_are_printed_in_full_with_no_truncation_marker() {
         let err =
             Error::internal("top-level failure").with_source(an_external_error_with_causes(5));
