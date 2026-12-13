@@ -23,29 +23,29 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///
 /// Whether to retry is the status of the error, not its kind: ask [`Error::is_temporary`].
 ///
-/// A new kind breaks no caller: a `match` outside this crate needs a wildcard arm, so this one,
-/// which names every kind of today, does not compile.
+/// A new kind is a breaking release, so that every `match` on the kind is asked to cover it. For
+/// one, a library that answers HTTP gives each kind its status code:
 ///
-/// ```compile_fail,E0004
-/// # use actionable_error::ErrorKind;
-/// fn every_kind_of_today(kind: ErrorKind) {
+/// ```
+/// use actionable_error::{Error, ErrorKind};
+///
+/// fn status_code(kind: ErrorKind) -> u16 {
 ///     match kind {
-///         ErrorKind::NotFound
-///         | ErrorKind::InvalidInput
-///         | ErrorKind::Conflict
-///         | ErrorKind::Unavailable
-///         | ErrorKind::Internal
-///         | ErrorKind::BusinessRuleViolation
-///         | ErrorKind::Unauthorized
-///         | ErrorKind::Forbidden
-///         | ErrorKind::RateLimited
-///         | ErrorKind::Busy => {}
+///         ErrorKind::InvalidInput => 400,
+///         ErrorKind::Unauthorized => 401,
+///         ErrorKind::Forbidden => 403,
+///         ErrorKind::NotFound => 404,
+///         ErrorKind::Conflict => 409,
+///         ErrorKind::BusinessRuleViolation => 422,
+///         ErrorKind::RateLimited => 429,
+///         ErrorKind::Internal => 500,
+///         ErrorKind::Unavailable | ErrorKind::Busy => 503,
 ///     }
 /// }
+///
+/// assert_eq!(status_code(Error::not_found("user not found").kind()), 404);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[deny(clippy::exhaustive_enums)]
-#[non_exhaustive]
 pub enum ErrorKind {
     /// The requested resource was not found.
     NotFound,
