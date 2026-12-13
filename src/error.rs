@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
+use std::sync::Arc;
 
 /// The result of an operation that fails with an [`Error`].
 ///
@@ -194,7 +195,8 @@ impl fmt::Debug for ErrorStatus {
 /// # Error Chaining
 ///
 /// `with_source()` attaches an `actionable_error::Error` or any other error type. `Debug` prints
-/// a source that is an `actionable_error::Error` in full, with its own operation, context and source.
+/// every cause once: a cause that is an `actionable_error::Error` in full, with its own operation,
+/// context and source, and any other cause in one line, as it displays.
 ///
 /// ```
 /// # use actionable_error::Error;
@@ -492,13 +494,19 @@ impl Error {
     }
 
     fn fmt_causes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.source {
-            None => Ok(()),
-            Some(source) => match (**source).downcast_ref::<Error>() {
-                Some(nested) => fmt_nested_error(nested, f),
-                None => fmt_external_chain(source.as_ref(), f),
-            },
+        const MAX_PRINTED_CAUSES_OF_THE_SOURCE: usize = 5;
+
+        let chain = std::iter::successors(std::error::Error::source(self), |&cause| cause.source());
+        for (depth, cause) in chain.enumerate() {
+            if depth > MAX_PRINTED_CAUSES_OF_THE_SOURCE {
+                return writeln!(f, "  {}└─ ...", "  ".repeat(depth));
+            }
+            match as_our_own_type(cause) {
+                Some(ours) => return fmt_cause_of_our_own_type(ours, depth, f),
+                None => fmt_external_cause(cause, depth, f)?,
+            }
         }
+        Ok(())
     }
 
     fn fmt_hint(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -534,31 +542,48 @@ impl Error {
     }
 }
 
-fn fmt_nested_error(nested: &Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    writeln!(f, "  Caused by:")?;
-    for line in format!("{:?}", nested).lines() {
-        writeln!(f, "    {}", line)?;
+fn as_our_own_type<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a Error> {
+    cause
+        .downcast_ref::<Error>()
+        .or_else(|| cause.downcast_ref::<Arc<Error>>().map(AsRef::as_ref))
+        .or_else(|| cause.downcast_ref::<Box<Error>>().map(AsRef::as_ref))
+}
+
+/// Its own `Debug` holds the rest of its chain, so it ends the walk of the causes.
+fn fmt_cause_of_our_own_type(
+    cause: &Error,
+    depth: usize,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    let report = format!("{cause:?}");
+    let mut lines = report.lines();
+    let indent = if depth == 0 {
+        writeln!(f, "  Caused by:")?;
+        "    ".to_string()
+    } else {
+        let arrow_indent = "  ".repeat(depth + 1);
+        if let Some(headline) = lines.next() {
+            writeln!(f, "{arrow_indent}└─ {headline}")?;
+        }
+        format!("{arrow_indent}   ")
+    };
+    for line in lines {
+        writeln!(f, "{indent}{line}")?;
     }
     Ok(())
 }
 
-fn fmt_external_chain(
-    source: &(dyn std::error::Error + 'static),
+/// Printed with `Display`: the `Debug` of an external error may print its own causes again.
+fn fmt_external_cause(
+    cause: &(dyn std::error::Error + 'static),
+    depth: usize,
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
-    const MAX_PRINTED_CAUSES: usize = 5;
-
-    writeln!(f, "  Caused by: {:?}", source)?;
-
-    let causes = std::iter::successors(source.source(), |&cause| cause.source());
-    for (depth, cause) in (1..).zip(causes) {
-        let indent = "  ".repeat(depth);
-        if depth > MAX_PRINTED_CAUSES {
-            return writeln!(f, "  {indent}└─ ...");
-        }
-        writeln!(f, "  {indent}└─ {cause:?}")?;
+    if depth == 0 {
+        writeln!(f, "  Caused by: {cause}")
+    } else {
+        writeln!(f, "  {}└─ {cause}", "  ".repeat(depth))
     }
-    Ok(())
 }
 
 impl std::error::Error for Error {
@@ -1064,20 +1089,96 @@ mod tests {
     fn five_causes_are_printed_in_full_with_no_truncation_marker() {
         let err =
             Error::internal("top-level failure").with_source(an_external_error_with_causes(5));
-        let debug = format!("{:?}", err);
 
-        assert_eq!(debug.matches("└─ ExternalError").count(), 5);
-        assert!(!debug.contains("└─ ..."));
+        let expected = [
+            "🛑 💥 Internal Error top-level failure",
+            &format!("  Location: {}", err.location()),
+            "  Caused by: level 5",
+            "    └─ level 4",
+            "      └─ level 3",
+            "        └─ level 2",
+            "          └─ level 1",
+            "            └─ root",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
     }
 
     #[test]
     fn a_sixth_cause_is_replaced_by_the_truncation_marker() {
         let err =
             Error::internal("top-level failure").with_source(an_external_error_with_causes(6));
-        let debug = format!("{:?}", err);
 
-        assert_eq!(debug.matches("└─ ExternalError").count(), 5);
-        assert!(debug.contains("└─ ..."));
+        let expected = [
+            "🛑 💥 Internal Error top-level failure",
+            &format!("  Location: {}", err.location()),
+            "  Caused by: level 6",
+            "    └─ level 5",
+            "      └─ level 4",
+            "        └─ level 3",
+            "          └─ level 2",
+            "            └─ level 1",
+            "              └─ ...",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    fn a_chain_of_our_own_type_down_to_root() -> Error {
+        Error::internal("a")
+            .with_source(Error::unavailable("b").with_source(Error::not_found("ROOT")))
+    }
+
+    #[test]
+    fn each_cause_is_printed_once_when_our_error_is_a_source_through_an_arc() {
+        let shared = std::sync::Arc::new(a_chain_of_our_own_type_down_to_root());
+        let debug = format!("{:?}", Error::internal("top").with_source(shared));
+
+        assert_eq!(debug.matches("ROOT").count(), 1, "\n{debug}");
+    }
+
+    #[test]
+    fn each_cause_is_printed_once_when_our_error_is_a_source_through_a_box() {
+        let boxed = Box::new(a_chain_of_our_own_type_down_to_root());
+        let debug = format!("{:?}", Error::internal("top").with_source(boxed));
+
+        assert_eq!(debug.matches("ROOT").count(), 1, "\n{debug}");
+    }
+
+    #[test]
+    fn our_error_as_the_cause_of_an_external_error_is_printed_nested_and_ends_the_walk() {
+        let ours = Error::unavailable("connection timeout")
+            .with_context("host", "db:5432")
+            .with_source(Error::not_found("ROOT"));
+        let ours_location = ours.location();
+        let root_location = std::error::Error::source(&ours)
+            .and_then(|root| root.downcast_ref::<Error>())
+            .map(Error::location);
+        let external = ExternalError {
+            msg: "request failed".into(),
+            cause: Some(Box::new(ours)),
+        };
+        let err = Error::internal("top").with_source(external);
+
+        let expected = [
+            "🛑 💥 Internal Error top".to_string(),
+            format!("  Location: {}", err.location()),
+            "  Caused by: request failed".to_string(),
+            "    └─ 🔄 ⚠️ Unavailable connection timeout".to_string(),
+            "         Context:".to_string(),
+            "           • host: db:5432".to_string(),
+            format!("         Location: {ours_location}"),
+            "         Caused by:".to_string(),
+            "           🛑 🔍 Not Found ROOT".to_string(),
+            format!("             Location: {}", root_location.unwrap()),
+            "             💡 Verify the resource identifier is correct".to_string(),
+            "         💡 Safe to retry immediately".to_string(),
+            String::new(),
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
     }
 
     #[test]
