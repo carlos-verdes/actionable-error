@@ -1,4 +1,4 @@
-use actionable_error::{Error, ErrorKind, ErrorStatus};
+use actionable_error::{Error, ErrorKind};
 
 #[test]
 fn location_gives_the_file_and_line_of_the_caller() {
@@ -21,9 +21,9 @@ fn debug_prints_the_location_as_file_line_column() {
 
 #[test]
 fn every_constructor_keeps_the_line_of_its_caller() {
-    let (kind, status) = (ErrorKind::Internal, ErrorStatus::Permanent);
+    let kind = ErrorKind::Internal;
     let made = [
-        (line!(), Error::new(kind, status, "m")),
+        (line!(), Error::new(kind, "m")),
         (line!(), Error::permanent(kind, "m")),
         (line!(), Error::temporary(kind, "m")),
         (line!(), Error::not_found("m")),

@@ -94,8 +94,8 @@ impl ErrorKind {
     /// `Unavailable`, `RateLimited` and `Busy` are temporary (safe to retry), every other kind is
     /// permanent (don't retry).
     ///
-    /// The named constructors, such as [`Error::not_found`], give this status; [`Error::temporary`],
-    /// [`Error::permanent`] and [`Error::new`] give another.
+    /// [`Error::new`] and the named constructors, such as [`Error::not_found`], give this status;
+    /// [`Error::temporary`] and [`Error::permanent`] give another.
     pub fn usual_status(self) -> ErrorStatus {
         match self {
             ErrorKind::Conflict
@@ -232,19 +232,21 @@ pub struct Error {
 }
 
 impl Error {
-    /// Create a new error with the given kind, status, and message.
+    /// Create an error of the given kind, with the [usual status](ErrorKind::usual_status) of that
+    /// kind: what the constructor named for a kind, such as [`Error::not_found`], gives.
     ///
-    /// For an error whose status is not the [usual one](ErrorKind::usual_status) of its kind; the
-    /// constructor named for the kind, such as [`Error::not_found`], gives the usual one.
+    /// ```
+    /// # use actionable_error::{Error, ErrorKind};
+    /// let kind = ErrorKind::Unavailable;
+    /// let down = Error::new(kind, "payment service down");
+    ///
+    /// assert!(down.is_temporary());
+    /// ```
     #[track_caller]
-    pub fn new(
-        kind: ErrorKind,
-        status: ErrorStatus,
-        message: impl Into<Cow<'static, str>>,
-    ) -> Self {
+    pub fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             kind,
-            status,
+            status: kind.usual_status(),
             message: message.into(),
             operation: None,
             context: Vec::new(),
@@ -264,7 +266,10 @@ impl Error {
     /// ```
     #[track_caller]
     pub fn permanent(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(kind, ErrorStatus::Permanent, message)
+        Self {
+            status: ErrorStatus::Permanent,
+            ..Self::new(kind, message)
+        }
     }
 
     /// Create a temporary error (safe to retry) of a kind that is [usually](ErrorKind::usual_status)
@@ -278,48 +283,46 @@ impl Error {
     /// ```
     #[track_caller]
     pub fn temporary(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(kind, ErrorStatus::Temporary, message)
-    }
-
-    #[track_caller]
-    fn usual(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(kind, kind.usual_status(), message)
+        Self {
+            status: ErrorStatus::Temporary,
+            ..Self::new(kind, message)
+        }
     }
 
     /// Create a "not found" error.
     #[track_caller]
     pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::NotFound, message)
+        Self::new(ErrorKind::NotFound, message)
     }
 
     /// Create an "invalid input" error.
     #[track_caller]
     pub fn invalid_input(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::InvalidInput, message)
+        Self::new(ErrorKind::InvalidInput, message)
     }
 
     /// Create a "conflict" error (e.g., optimistic concurrency failure).
     #[track_caller]
     pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::Conflict, message)
+        Self::new(ErrorKind::Conflict, message)
     }
 
     /// Create an "unavailable" error (something the service depends on failed or cannot be reached).
     #[track_caller]
     pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::Unavailable, message)
+        Self::new(ErrorKind::Unavailable, message)
     }
 
     /// Create an "internal" error (unexpected, needs investigation).
     #[track_caller]
     pub fn internal(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::Internal, message)
+        Self::new(ErrorKind::Internal, message)
     }
 
     /// Create a "business rule violation" error.
     #[track_caller]
     pub fn business_rule_violation(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::BusinessRuleViolation, message)
+        Self::new(ErrorKind::BusinessRuleViolation, message)
     }
 
     /// Create a "busy" error: nothing is broken, and the same request may succeed later.
@@ -327,25 +330,25 @@ impl Error {
     /// The message is the reason the service does not do it now.
     #[track_caller]
     pub fn busy(reason: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::Busy, reason)
+        Self::new(ErrorKind::Busy, reason)
     }
 
     /// Create an "unauthorized" error (authentication missing or invalid).
     #[track_caller]
     pub fn unauthorized(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::Unauthorized, message)
+        Self::new(ErrorKind::Unauthorized, message)
     }
 
     /// Create a "forbidden" error (authenticated, but without permission).
     #[track_caller]
     pub fn forbidden(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::Forbidden, message)
+        Self::new(ErrorKind::Forbidden, message)
     }
 
     /// Create a "rate limited" error (too many requests).
     #[track_caller]
     pub fn rate_limited(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::usual(ErrorKind::RateLimited, message)
+        Self::new(ErrorKind::RateLimited, message)
     }
 
     /// Set the operation being performed when the error occurred.
@@ -369,7 +372,8 @@ impl Error {
 
     /// Mark a temporary error as persistent: for the code that retried it and gave up.
     ///
-    /// A permanent or persistent error is returned unchanged. This crate retries nothing itself.
+    /// A permanent or persistent error is returned unchanged. This crate retries nothing itself,
+    /// and nothing else makes a persistent error.
     ///
     /// ```
     /// # use actionable_error::Error;
@@ -614,9 +618,9 @@ mod tests {
 
     #[test]
     fn a_fixed_message_and_no_context_ask_for_no_memory() {
-        let (kind, status) = (ErrorKind::Internal, ErrorStatus::Permanent);
+        let kind = ErrorKind::Internal;
         let made = [
-            Error::new(kind, status, "m"),
+            Error::new(kind, "m"),
             Error::permanent(kind, "m"),
             Error::temporary(kind, "m"),
             Error::not_found("m"),
@@ -723,7 +727,8 @@ mod tests {
         for (err, kind, usual_status) in every_kind {
             assert_eq!(kind.usual_status(), usual_status);
             assert_eq!(err.kind(), kind);
-            assert_eq!(err.status(), kind.usual_status());
+            assert_eq!(err.status(), usual_status);
+            assert_eq!(Error::new(kind, "m").status(), usual_status);
         }
     }
 
