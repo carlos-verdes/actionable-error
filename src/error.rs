@@ -501,7 +501,7 @@ fn fmt_external_chain(
         writeln!(f, "  {}└─ {:?}", "  ".repeat(depth), src)?;
         current_source = src.source();
         depth += 1;
-        if depth > 5 {
+        if depth > 5 && current_source.is_some() {
             writeln!(f, "  {}└─ ...", "  ".repeat(depth))?;
             break;
         }
@@ -898,27 +898,47 @@ mod tests {
         assert!(debug.contains("└─"));
     }
 
-    #[test]
-    fn test_debug_chain_walk_truncates_after_depth_5() {
-        fn make_chain(depth: u32) -> ChainedError {
-            if depth == 0 {
-                ChainedError {
-                    msg: "root".into(),
-                    cause: None,
-                }
-            } else {
-                ChainedError {
-                    msg: format!("level {depth}"),
-                    cause: Some(Box::new(make_chain(depth - 1))),
-                }
+    fn an_external_error_with_causes(causes: u32) -> ChainedError {
+        if causes == 0 {
+            ChainedError {
+                msg: "root".into(),
+                cause: None,
+            }
+        } else {
+            ChainedError {
+                msg: format!("level {causes}"),
+                cause: Some(Box::new(an_external_error_with_causes(causes - 1))),
             }
         }
+    }
 
-        // 8-level chain: should be truncated
-        let err = Error::internal("top-level failure").with_source(make_chain(8));
+    #[test]
+    fn test_debug_chain_walk_truncates_after_depth_5() {
+        let err =
+            Error::internal("top-level failure").with_source(an_external_error_with_causes(8));
         let debug = format!("{:?}", err);
 
         // Five causes are printed, then the truncation marker
+        assert_eq!(debug.matches("└─ ChainedError").count(), 5);
+        assert!(debug.contains("└─ ..."));
+    }
+
+    #[test]
+    fn five_causes_are_printed_in_full_with_no_truncation_marker() {
+        let err =
+            Error::internal("top-level failure").with_source(an_external_error_with_causes(5));
+        let debug = format!("{:?}", err);
+
+        assert_eq!(debug.matches("└─ ChainedError").count(), 5);
+        assert!(!debug.contains("└─ ..."));
+    }
+
+    #[test]
+    fn a_sixth_cause_is_replaced_by_the_truncation_marker() {
+        let err =
+            Error::internal("top-level failure").with_source(an_external_error_with_causes(6));
+        let debug = format!("{:?}", err);
+
         assert_eq!(debug.matches("└─ ChainedError").count(), 5);
         assert!(debug.contains("└─ ..."));
     }
