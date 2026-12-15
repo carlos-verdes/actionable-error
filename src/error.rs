@@ -181,17 +181,24 @@ impl fmt::Display for ErrorStatus {
 /// assert!(format!("{error:?}").contains("db-1.internal"));
 /// ```
 ///
+/// A wrapper decides its own text. One that displays our error, as `#[error(transparent)]` or `{0}`
+/// in its message does, still hides the message of an internal error; one whose `Display` prints
+/// our `Debug` or [`Error::message`] shows it.
+///
 /// # Error Chaining
 ///
 /// `with_source()` attaches an `actionable_error::Error`, any other error type or an error that is
-/// already boxed, and [`std::error::Error::source`] reads it. `Debug` prints every cause once: a
-/// cause that is an `actionable_error::Error`, or a [`std::io::Error`] that holds one, in full, with
-/// its own operation, context and source, and any other cause in one line, as it displays.
+/// already boxed, and [`std::error::Error::source`] reads it. `Debug` prints each cause: one that is
+/// an `actionable_error::Error`, or a [`std::io::Error`] that holds one, in full, with its own
+/// operation, context and source, and any other in one line, as it displays.
 ///
 /// A wrapper that forwards `Display` and `source` to an `actionable_error::Error`, as
 /// `#[error(transparent)]` of thiserror does, is printed with its own `Debug` when that error is
 /// internal; when it is not, the wrapper shows its message but not its operation, context or
 /// location.
+///
+/// Each cause is printed once, unless the `Debug` of such a wrapper leaves out a part of its causes:
+/// the report then prints them below it.
 ///
 /// ```
 /// # use actionable_error::Error;
