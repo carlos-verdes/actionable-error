@@ -48,14 +48,11 @@ impl fmt::Debug for ErrorStatus {
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.fmt_headline(f)?;
+        self.fmt_status(f)?;
         self.fmt_operation(f)?;
         self.fmt_context(f)?;
         self.fmt_location(f)?;
-        self.fmt_attempts(f)?;
-        self.fmt_last_wait(f)?;
-        self.fmt_retry_after(f)?;
-        self.fmt_causes(f)?;
-        self.fmt_hint(f)
+        self.fmt_causes(f)
     }
 }
 
@@ -68,6 +65,27 @@ impl Error {
             self.kind(),
             self.message()
         )
+    }
+
+    fn fmt_status(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (status, before_attempts, retry_after) = match self.status() {
+            ErrorStatus::Permanent => ("permanent", ", ", None),
+            ErrorStatus::Temporary { retry_after } => ("temporary", ", ", retry_after),
+            ErrorStatus::RetryExhausted => ("retry exhausted", " after ", None),
+        };
+
+        write!(f, "  Status: {status}")?;
+        if let Some(attempts) = self.attempts() {
+            let noun = if attempts == 1 { "attempt" } else { "attempts" };
+            write!(f, "{before_attempts}{attempts} {noun}")?;
+        }
+        if let Some(last_wait) = self.last_wait() {
+            write!(f, ", last wait {last_wait:?}")?;
+        }
+        if let Some(delay) = retry_after {
+            write!(f, ", retry after {delay:?}")?;
+        }
+        writeln!(f)
     }
 
     fn fmt_operation(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -89,27 +107,6 @@ impl Error {
 
     fn fmt_location(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "  Location: {}", self.location())
-    }
-
-    fn fmt_attempts(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(attempts) = self.attempts() {
-            writeln!(f, "  Attempts: {}", attempts)?;
-        }
-        Ok(())
-    }
-
-    fn fmt_last_wait(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(last_wait) = self.last_wait() {
-            writeln!(f, "  Last wait: {:?}", last_wait)?;
-        }
-        Ok(())
-    }
-
-    fn fmt_retry_after(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(delay) = self.retry_after() {
-            writeln!(f, "  Retry after: {:?}", delay)?;
-        }
-        Ok(())
     }
 
     fn fmt_causes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -137,40 +134,6 @@ impl Error {
             }
         }
         Ok(())
-    }
-
-    fn fmt_hint(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(hint) = self.hint() {
-            writeln!(f, "  {}", hint)?;
-        }
-        Ok(())
-    }
-
-    fn hint(&self) -> Option<&'static str> {
-        let (temporary, retry_after) = match self.status() {
-            ErrorStatus::RetryExhausted => {
-                return Some("💡 Multiple retries failed, may need manual intervention")
-            }
-            ErrorStatus::Permanent => (false, None),
-            ErrorStatus::Temporary { retry_after } => (true, retry_after),
-        };
-        let temporary_with_no_delay = temporary && retry_after.is_none();
-
-        match self.kind() {
-            ErrorKind::RateLimited => temporary_with_no_delay
-                .then_some("💡 Wait before retrying, consider exponential backoff"),
-            ErrorKind::Busy => temporary.then_some("💡 Not now: try again later"),
-            ErrorKind::NotFound => {
-                (!temporary).then_some("💡 Verify the resource identifier is correct")
-            }
-            ErrorKind::Unauthorized => Some("💡 Check authentication credentials"),
-            ErrorKind::Forbidden => Some("💡 Insufficient permissions for this operation"),
-            ErrorKind::InvalidInput => Some("💡 Review and fix the request parameters"),
-            ErrorKind::BusinessRuleViolation => {
-                Some("💡 Review business logic and request parameters")
-            }
-            ErrorKind::Conflict | ErrorKind::Unavailable | ErrorKind::Internal => None,
-        }
     }
 }
 
@@ -249,32 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn debug_prints_the_delay_before_a_retry_between_the_location_and_the_causes() {
-        let err = Error::rate_limited("quota exceeded")
-            .with_retry_after(Duration::from_secs(30))
-            .with_source(std::io::Error::other("429 from upstream"));
-
-        let expected = [
-            "🔄 ⏱️ Rate Limited quota exceeded",
-            &format!("  Location: {}", err.location()),
-            "  Retry after: 30s",
-            "  Caused by: 429 from upstream",
-            "",
-        ]
-        .join("\n");
-        assert_eq!(format!("{err:?}"), expected);
-    }
-
-    #[test]
-    fn debug_prints_no_delay_before_a_retry_for_an_error_that_carries_none() {
-        let err = Error::rate_limited("quota exceeded");
-
-        assert!(!format!("{err:?}").contains("Retry after:"));
-    }
-
-    #[test]
-    fn debug_prints_the_attempts_and_the_last_wait_with_the_lines_of_the_error() {
+    fn debug_prints_the_status_right_under_the_headline() {
         let err = Error::unavailable("the database is down")
+            .with_operation("connect")
+            .with_context("host", "db:5432")
             .with_attempts(3)
             .with_last_wait(Duration::from_millis(400))
             .with_retry_after(Duration::from_secs(30))
@@ -282,10 +223,11 @@ mod tests {
 
         let expected = [
             "🔄 ⚠️ Unavailable the database is down",
+            "  Status: temporary, 3 attempts, last wait 400ms, retry after 30s",
+            "  Operation: connect",
+            "  Context:",
+            "    • host: db:5432",
             &format!("  Location: {}", err.location()),
-            "  Attempts: 3",
-            "  Last wait: 400ms",
-            "  Retry after: 30s",
             "  Caused by: connection refused",
             "",
         ]
@@ -294,11 +236,65 @@ mod tests {
     }
 
     #[test]
-    fn debug_prints_no_attempts_and_no_last_wait_for_an_error_that_has_none() {
-        let debug = format!("{:?}", Error::unavailable("the database is down"));
+    fn the_status_line_holds_each_value_that_was_given_and_no_other() {
+        let permanent = || Error::not_found("m");
+        let temporary = || Error::unavailable("m");
+        let retry_exhausted = || Error::unavailable("m").mark_retry_exhausted();
+        let wait = Duration::from_millis(400);
+        let delay = Duration::from_secs(30);
 
-        assert!(!debug.contains("Attempts:"));
-        assert!(!debug.contains("Last wait:"));
+        for (err, line) in [
+            (permanent(), "permanent"),
+            (permanent().with_attempts(1), "permanent, 1 attempt"),
+            (permanent().with_attempts(2), "permanent, 2 attempts"),
+            (
+                permanent().with_last_wait(wait),
+                "permanent, last wait 400ms",
+            ),
+            (
+                permanent().with_attempts(2).with_last_wait(wait),
+                "permanent, 2 attempts, last wait 400ms",
+            ),
+            (temporary(), "temporary"),
+            (temporary().with_attempts(1), "temporary, 1 attempt"),
+            (temporary().with_attempts(2), "temporary, 2 attempts"),
+            (
+                temporary().with_last_wait(wait),
+                "temporary, last wait 400ms",
+            ),
+            (
+                temporary().with_retry_after(delay),
+                "temporary, retry after 30s",
+            ),
+            (
+                temporary()
+                    .with_attempts(2)
+                    .with_last_wait(wait)
+                    .with_retry_after(delay),
+                "temporary, 2 attempts, last wait 400ms, retry after 30s",
+            ),
+            (retry_exhausted(), "retry exhausted"),
+            (
+                retry_exhausted().with_attempts(1),
+                "retry exhausted after 1 attempt",
+            ),
+            (
+                retry_exhausted().with_attempts(3),
+                "retry exhausted after 3 attempts",
+            ),
+            (
+                retry_exhausted().with_last_wait(wait),
+                "retry exhausted, last wait 400ms",
+            ),
+            (
+                retry_exhausted().with_attempts(3).with_last_wait(wait),
+                "retry exhausted after 3 attempts, last wait 400ms",
+            ),
+        ] {
+            let expected = format!("  Status: {line}");
+
+            assert_eq!(format!("{err:?}").lines().nth(1), Some(expected.as_str()));
+        }
     }
 
     #[test]
@@ -323,17 +319,6 @@ mod tests {
     }
 
     #[test]
-    fn debug_hints_that_retries_failed_for_a_retry_exhausted_unavailable_error() {
-        let debug = format!(
-            "{:?}",
-            Error::unavailable("payment service down").mark_retry_exhausted()
-        );
-
-        assert!(debug.contains("⛔ ⚠️ Unavailable payment service down"));
-        assert!(debug.contains("💡 Multiple retries failed, may need manual intervention"));
-    }
-
-    #[test]
     fn our_error_given_already_boxed_is_still_printed_nested() {
         let db_error = Error::unavailable("connection timeout");
         let db_location = db_error.location();
@@ -342,9 +327,11 @@ mod tests {
 
         let expected = [
             "🛑 💥 Internal Error query failed",
+            "  Status: permanent",
             &format!("  Location: {}", service_error.location()),
             "  Caused by:",
             "    🔄 ⚠️ Unavailable connection timeout",
+            "      Status: temporary",
             &format!("      Location: {db_location}"),
             "",
         ]
@@ -363,8 +350,7 @@ mod tests {
         assert!(debug.contains("Operation: fetch_user"));
         assert!(debug.contains("user_id: 123"));
         assert!(debug.contains("Location:"));
-        // Debug includes emoji hints
-        assert!(debug.contains("💡"));
+        assert!(debug.contains("Status: permanent"));
     }
 
     #[test]
@@ -374,6 +360,7 @@ mod tests {
         assert!(format!("{:?}", ErrorKind::InvalidInput).contains("❌"));
         assert!(format!("{:?}", ErrorKind::Conflict).contains("⚔"));
         assert!(format!("{:?}", ErrorKind::Unavailable).contains("⚠"));
+        assert!(format!("{:?}", ErrorKind::Busy).contains("⏳"));
     }
 
     fn every_kind_with_every_status() -> Vec<Error> {
@@ -402,62 +389,10 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_exhausted_error_of_any_kind_hints_that_retries_failed() {
+    fn no_error_of_any_kind_with_any_status_is_given_a_hint() {
         for err in every_kind_with_every_status() {
-            let hinted = format!("{err:?}").contains("💡 Multiple retries failed");
-
-            assert_eq!(hinted, err.is_retry_exhausted(), "\n{err:?}");
+            assert!(!format!("{err:?}").contains("💡"), "\n{err:?}");
         }
-    }
-
-    #[test]
-    fn only_a_temporary_error_is_hinted_to_retry() {
-        let hints_to_retry = ["💡 Wait before retrying", "💡 Not now: try again later"];
-
-        for err in every_kind_with_every_status() {
-            let debug = format!("{err:?}");
-            let hinted = hints_to_retry.iter().any(|hint| debug.contains(hint));
-
-            assert!(!hinted || err.is_temporary(), "\n{debug}");
-        }
-    }
-
-    #[test]
-    fn an_unavailable_error_has_no_hint_unless_it_is_retry_exhausted() {
-        for err in every_kind_with_every_status() {
-            if err.kind() == ErrorKind::Unavailable {
-                let hinted = format!("{err:?}").contains("💡");
-
-                assert_eq!(hinted, err.is_retry_exhausted(), "\n{err:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_rate_limited_error_that_says_when_to_retry_is_not_hinted_to_back_off() {
-        let err = Error::rate_limited("quota exceeded");
-        assert!(format!("{err:?}").contains("💡 Wait before retrying"));
-
-        let err = err.with_retry_after(Duration::from_secs(30));
-        assert!(!format!("{err:?}").contains("💡"), "\n{err:?}");
-    }
-
-    #[test]
-    fn only_a_permanent_not_found_error_is_hinted_to_verify_the_identifier() {
-        for err in every_kind_with_every_status() {
-            let hinted = format!("{err:?}").contains("💡 Verify the resource identifier");
-            let permanent_not_found = err.kind() == ErrorKind::NotFound && err.is_permanent();
-
-            assert_eq!(hinted, permanent_not_found, "\n{err:?}");
-        }
-    }
-
-    #[test]
-    fn a_busy_error_hints_to_try_again_later() {
-        let debug = format!("{:?}", Error::busy("maintenance in progress"));
-
-        assert!(debug.contains("⏳ Busy maintenance in progress"));
-        assert!(debug.contains("💡 Not now: try again later"));
     }
 
     #[test]
@@ -539,6 +474,7 @@ mod tests {
 
         let expected = [
             "🛑 💥 Internal Error top-level failure",
+            "  Status: permanent",
             &format!("  Location: {}", err.location()),
             "  Caused by: level 5",
             "    └─ level 4",
@@ -559,6 +495,7 @@ mod tests {
 
         let expected = [
             "🛑 💥 Internal Error top-level failure",
+            "  Status: permanent",
             &format!("  Location: {}", err.location()),
             "  Caused by: level 6",
             "    └─ level 5",
@@ -612,17 +549,18 @@ mod tests {
 
         let expected = [
             "🛑 💥 Internal Error top".to_string(),
+            "  Status: permanent".to_string(),
             format!("  Location: {}", err.location()),
             "  Caused by: request failed".to_string(),
             "    └─ ⛔ ⚠️ Unavailable connection timeout".to_string(),
+            "         Status: retry exhausted".to_string(),
             "         Context:".to_string(),
             "           • host: db:5432".to_string(),
             format!("         Location: {ours_location}"),
             "         Caused by:".to_string(),
             "           🛑 🔍 Not Found ROOT".to_string(),
+            "             Status: permanent".to_string(),
             format!("             Location: {}", root_location.unwrap()),
-            "             💡 Verify the resource identifier is correct".to_string(),
-            "         💡 Multiple retries failed, may need manual intervention".to_string(),
             String::new(),
         ]
         .join("\n");
@@ -681,9 +619,11 @@ mod tests {
 
         let expected = [
             "🔄 ⚠️ Unavailable payments are unavailable",
+            "  Status: temporary",
             &format!("  Location: {}", err.location()),
             "  Caused by:",
             "    🛑 💥 Internal Error card not charged",
+            "      Status: permanent",
             "      Operation: charge",
             &format!("      Location: {ours_location}"),
             "",
@@ -699,6 +639,7 @@ mod tests {
 
         let expected = [
             "🛑 💥 Internal Error top",
+            "  Status: permanent",
             &format!("  Location: {}", err.location()),
             "  Caused by: level 1",
             "    └─ root",
@@ -738,9 +679,11 @@ mod tests {
 
         let expected = [
             "🔄 ⚠️ Unavailable payments are unavailable",
+            "  Status: temporary",
             &format!("  Location: {}", err.location()),
             "  Caused by:",
             "    Forwarding(🛑 💥 Internal Error card not charged",
+            "      Status: permanent",
             "      Operation: charge",
             &format!("      Location: {ours_location}"),
             "      Caused by: level 1",
@@ -811,6 +754,7 @@ mod tests {
 
         let expected = [
             "🛑 💥 Internal Error top",
+            "  Status: permanent",
             &format!("  Location: {}", err.location()),
             "  Caused by:",
             "    Opaque { .. }",
@@ -830,9 +774,11 @@ mod tests {
 
         let expected = [
             "🛑 💥 Internal Error query failed",
+            "  Status: permanent",
             &format!("  Location: {}", service_error.location()),
             "  Caused by:",
             "    🔄 ⚠️ Unavailable connection timeout",
+            "      Status: temporary",
             "      Context:",
             "        • host: db:5432",
             &format!("      Location: {db_location}"),
