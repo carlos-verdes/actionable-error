@@ -120,10 +120,10 @@ impl Error {
             if let Some(ours) = as_our_own_type(cause) {
                 return fmt_nested(&format!("{ours:?}"), depth, f);
             }
-            if cause.to_string() == TEXT_OF_AN_INTERNAL_ERROR {
+            if displays_as_our_internal_error(cause) {
                 let report = format!("{cause:?}");
                 fmt_nested(&report, depth, f)?;
-                if already_prints_every_cause_of(cause, &report) {
+                if already_prints_every_cause_of(&report, cause) {
                     return Ok(());
                 }
             } else {
@@ -151,7 +151,11 @@ fn as_our_own_type<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&
         .or_else(|| cause.downcast_ref::<Box<Error>>().map(AsRef::as_ref))
 }
 
-fn already_prints_every_cause_of(cause: &(dyn std::error::Error + 'static), report: &str) -> bool {
+fn displays_as_our_internal_error(cause: &(dyn std::error::Error + 'static)) -> bool {
+    cause.to_string() == TEXT_OF_AN_INTERNAL_ERROR
+}
+
+fn already_prints_every_cause_of(report: &str, cause: &(dyn std::error::Error + 'static)) -> bool {
     for (depth, cause) in causes_of(cause).enumerate() {
         if depth > MAX_PRINTED_CAUSES_OF_THE_SOURCE && report.contains(TRUNCATION_MARKER) {
             return true;
@@ -168,11 +172,10 @@ fn already_prints_every_cause_of(cause: &(dyn std::error::Error + 'static), repo
 
 /// A part of the `Debug` of our error, or of a wrapper of it, is not enough: the rest may be hidden.
 fn already_prints(report: &str, cause: &(dyn std::error::Error + 'static)) -> bool {
-    let text = cause.to_string();
     let whole_debug = match as_our_own_type(cause) {
         Some(ours) => format!("{ours:?}"),
-        None if text == TEXT_OF_AN_INTERNAL_ERROR => format!("{cause:?}"),
-        None => return report.contains(text.lines().next().unwrap_or_default()),
+        None if displays_as_our_internal_error(cause) => format!("{cause:?}"),
+        None => return report.contains(cause.to_string().lines().next().unwrap_or_default()),
     };
     without_indentation(report).contains(&without_indentation(&whole_debug))
 }
