@@ -998,22 +998,21 @@ mod tests {
         }
     }
 
-    /// Forwards to our error, with a `Debug` of its own.
-    struct WithDebug(Error, fn(&Error, &mut fmt::Formatter<'_>) -> fmt::Result);
+    struct ForwardingWithDebug(Error, fn(&Error, &mut fmt::Formatter<'_>) -> fmt::Result);
 
-    impl fmt::Debug for WithDebug {
+    impl fmt::Debug for ForwardingWithDebug {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             (self.1)(&self.0, f)
         }
     }
 
-    impl fmt::Display for WithDebug {
+    impl fmt::Display for ForwardingWithDebug {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             fmt::Display::fmt(&self.0, f)
         }
     }
 
-    impl std::error::Error for WithDebug {
+    impl std::error::Error for ForwardingWithDebug {
         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
             std::error::Error::source(&self.0)
         }
@@ -1039,7 +1038,7 @@ mod tests {
     #[test]
     fn the_causes_that_the_debug_of_a_wrapper_hides_are_still_printed() {
         let ours = Error::internal("OURS").with_source(an_external_error_with_causes(1));
-        let err = Error::internal("top").with_source(WithDebug(ours, opaque));
+        let err = Error::internal("top").with_source(ForwardingWithDebug(ours, opaque));
 
         let expected = [
             "🛑 💥 Internal Error top",
@@ -1078,7 +1077,7 @@ mod tests {
             }),
             ("below another wrapper", |ours| {
                 let inner = Error::internal("timeout").with_source(ours);
-                Error::internal("timeout").with_source(WithDebug(inner, opaque))
+                Error::internal("timeout").with_source(ForwardingWithDebug(inner, opaque))
             }),
         ];
 
@@ -1090,7 +1089,8 @@ mod tests {
                     let location = ours.location();
                     let debug = format!(
                         "{:?}",
-                        Error::internal("top").with_source(WithDebug(place(ours), wrapper_debug))
+                        Error::internal("top")
+                            .with_source(ForwardingWithDebug(place(ours), wrapper_debug))
                     );
 
                     let shown = debug.contains("host: db-1")
@@ -1112,7 +1112,7 @@ mod tests {
             write!(f, "Http {{ timeout: 30, error: {without_causes}}}")
         };
         let ours = Error::unavailable("OURS").with_source(io::Error::other("timeout"));
-        let wrapper = WithDebug(ours, ours_without_its_causes);
+        let wrapper = ForwardingWithDebug(ours, ours_without_its_causes);
         let debug = format!("{:?}", Error::internal("top").with_source(wrapper));
 
         assert!(debug.contains("Http { timeout: 30"), "\n{debug}");
@@ -1153,7 +1153,7 @@ mod tests {
             };
         }
         let ours = Error::internal("OURS").with_source(deep);
-        let wrapper = WithDebug(ours, the_text_of_each_cause);
+        let wrapper = ForwardingWithDebug(ours, the_text_of_each_cause);
         let debug = format!("{:?}", Error::internal("top").with_source(wrapper));
 
         assert!(debug.contains("└─ ...\n"), "\n{debug}");
