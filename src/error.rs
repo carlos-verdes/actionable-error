@@ -201,6 +201,10 @@ pub struct Error {
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     /// Location where the error was created (file:line:column)
     location: &'static Location<'static>,
+    /// How many attempts were made so far, if the code that retries said
+    attempts: Option<u32>,
+    /// How long the caller waited before the last attempt, if the code that retries said
+    last_wait: Option<Duration>,
 }
 
 impl Error {
@@ -224,6 +228,8 @@ impl Error {
             context: Vec::new(),
             source: None,
             location: Location::caller(),
+            attempts: None,
+            last_wait: None,
         }
     }
 
@@ -378,11 +384,60 @@ impl Error {
         self
     }
 
+    /// Record how many attempts were made so far, the failed one included: for the code that
+    /// retries, to decide whether to wait longer or to stop.
+    ///
+    /// A new error starts with no attempts and no [last wait](Error::with_last_wait), so the code
+    /// that retries gives them to each new error. This crate counts nothing and waits for nothing,
+    /// and the status of the error does not change.
+    ///
+    /// ```
+    /// use actionable_error::{Error, Result};
+    /// use std::time::Duration;
+    ///
+    /// // The policy is this code's own: three attempts, and each wait twice the last one.
+    /// fn next_wait(error: Error) -> Result<Duration> {
+    ///     if error.attempts().unwrap_or_default() >= 3 {
+    ///         return Err(error.persist());
+    ///     }
+    ///     Ok(match error.last_wait() {
+    ///         None => Duration::from_millis(200),
+    ///         Some(last_wait) => last_wait.saturating_mul(2),
+    ///     })
+    /// }
+    ///
+    /// let down = || Error::unavailable("the database is down");
+    ///
+    /// let first = next_wait(down().with_attempts(1)).unwrap();
+    /// assert_eq!(first, Duration::from_millis(200));
+    ///
+    /// let second = next_wait(down().with_attempts(2).with_last_wait(first)).unwrap();
+    /// assert_eq!(second, Duration::from_millis(400));
+    ///
+    /// let gave_up = next_wait(down().with_attempts(3).with_last_wait(second)).unwrap_err();
+    /// assert!(gave_up.is_persistent());
+    /// ```
+    pub fn with_attempts(mut self, attempts: u32) -> Self {
+        self.attempts = Some(attempts);
+        self
+    }
+
+    /// Record how long the caller waited before the last attempt, from which the code that retries
+    /// can work out a longer wait, as in [`Error::with_attempts`].
+    ///
+    /// A new error starts with none, so the code that retries gives it to each new error. The
+    /// status of the error does not change.
+    pub fn with_last_wait(mut self, last_wait: Duration) -> Self {
+        self.last_wait = Some(last_wait);
+        self
+    }
+
     /// Mark a temporary error as persistent: for the code that retried it and gave up.
     ///
     /// A permanent or persistent error is returned unchanged. This crate retries nothing itself,
     /// and nothing else makes a persistent error. A persistent error carries no delay before a
-    /// retry: the one given with [`Error::with_retry_after`] is dropped.
+    /// retry: the one given with [`Error::with_retry_after`] is dropped. The attempts and the last
+    /// wait are kept.
     ///
     /// ```
     /// # use actionable_error::Error;
@@ -431,6 +486,16 @@ impl Error {
             ErrorStatus::Temporary { retry_after } => retry_after,
             ErrorStatus::Permanent | ErrorStatus::Persistent => None,
         }
+    }
+
+    /// Get how many attempts were made so far, when the code that retries said.
+    pub fn attempts(&self) -> Option<u32> {
+        self.attempts
+    }
+
+    /// Get how long the caller waited before the last attempt, when the code that retries said.
+    pub fn last_wait(&self) -> Option<Duration> {
+        self.last_wait
     }
 
     /// Get the message, which `Display` hides for an internal error.
@@ -693,6 +758,47 @@ mod tests {
 
         assert!(err.is_persistent());
         assert_eq!(err.retry_after(), None);
+    }
+
+    #[test]
+    fn an_error_has_no_attempts_and_no_last_wait_by_default() {
+        let err = Error::unavailable("the database is down");
+
+        assert_eq!(err.attempts(), None);
+        assert_eq!(err.last_wait(), None);
+    }
+
+    #[test]
+    fn an_error_of_any_status_keeps_its_attempts_its_last_wait_and_its_status() {
+        let last_wait = Duration::from_millis(400);
+        let every_status = [
+            Error::not_found("m"),
+            Error::unavailable("m"),
+            Error::unavailable("m").with_retry_after(Duration::from_secs(30)),
+            Error::unavailable("m").persist(),
+        ];
+
+        for err in every_status {
+            let status = err.status();
+            let err = err.with_attempts(3).with_last_wait(last_wait);
+
+            assert_eq!(err.attempts(), Some(3));
+            assert_eq!(err.last_wait(), Some(last_wait));
+            assert_eq!(err.status(), status);
+        }
+    }
+
+    #[test]
+    fn persist_keeps_the_attempts_and_the_last_wait() {
+        let last_wait = Duration::from_millis(400);
+        let err = Error::unavailable("the database is down")
+            .with_attempts(3)
+            .with_last_wait(last_wait)
+            .persist();
+
+        assert!(err.is_persistent());
+        assert_eq!(err.attempts(), Some(3));
+        assert_eq!(err.last_wait(), Some(last_wait));
     }
 
     #[test]

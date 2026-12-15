@@ -50,6 +50,8 @@ impl fmt::Debug for Error {
         self.fmt_operation(f)?;
         self.fmt_context(f)?;
         self.fmt_location(f)?;
+        self.fmt_attempts(f)?;
+        self.fmt_last_wait(f)?;
         self.fmt_retry_after(f)?;
         self.fmt_causes(f)?;
         self.fmt_hint(f)
@@ -86,6 +88,20 @@ impl Error {
 
     fn fmt_location(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "  Location: {}", self.location())
+    }
+
+    fn fmt_attempts(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(attempts) = self.attempts() {
+            writeln!(f, "  Attempts: {}", attempts)?;
+        }
+        Ok(())
+    }
+
+    fn fmt_last_wait(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(last_wait) = self.last_wait() {
+            writeln!(f, "  Last wait: {:?}", last_wait)?;
+        }
+        Ok(())
     }
 
     fn fmt_retry_after(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -236,6 +252,35 @@ mod tests {
         let err = Error::rate_limited("quota exceeded");
 
         assert!(!format!("{err:?}").contains("Retry after:"));
+    }
+
+    #[test]
+    fn debug_prints_the_attempts_and_the_last_wait_with_the_lines_of_the_error() {
+        let err = Error::unavailable("the database is down")
+            .with_attempts(3)
+            .with_last_wait(Duration::from_millis(400))
+            .with_retry_after(Duration::from_secs(30))
+            .with_source(std::io::Error::other("connection refused"));
+
+        let expected = [
+            "🔄 ⚠️ Unavailable the database is down",
+            &format!("  Location: {}", err.location()),
+            "  Attempts: 3",
+            "  Last wait: 400ms",
+            "  Retry after: 30s",
+            "  Caused by: connection refused",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn debug_prints_no_attempts_and_no_last_wait_for_an_error_that_has_none() {
+        let debug = format!("{:?}", Error::unavailable("the database is down"));
+
+        assert!(!debug.contains("Attempts:"));
+        assert!(!debug.contains("Last wait:"));
     }
 
     #[test]
