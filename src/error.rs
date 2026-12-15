@@ -90,7 +90,7 @@ impl fmt::Display for ErrorKind {
 
 impl ErrorKind {
     /// The status an error of this kind has unless its author says otherwise: `Conflict`,
-    /// `Unavailable`, `RateLimited` and `Busy` are temporary (safe to retry), every other kind is
+    /// `Unavailable`, `RateLimited` and `Busy` are temporary (worth retrying), every other kind is
     /// permanent (don't retry).
     ///
     /// [`Error::new`] and the named constructors, such as [`Error::not_found`], give this status;
@@ -126,7 +126,8 @@ impl ErrorKind {
 pub enum ErrorStatus {
     /// Don't retry - the error is permanent (e.g., validation failure, not found)
     Permanent,
-    /// Safe to retry - the error is temporary (e.g., network timeout, rate limit)
+    /// Worth retrying - the error is temporary (e.g., network timeout, rate limit). Whether
+    /// repeating the request is safe is for the caller to know.
     Temporary {
         /// How long to wait before a retry, when the author of the error said.
         retry_after: Option<Duration>,
@@ -287,7 +288,7 @@ impl Error {
         }
     }
 
-    /// Create a temporary error (safe to retry) of a kind that is permanent
+    /// Create a temporary error (worth retrying) of a kind that is permanent
     /// [by default](ErrorKind::default_status): a read just after a write, where the read model is
     /// behind, is not found yet.
     ///

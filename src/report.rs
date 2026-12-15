@@ -159,9 +159,6 @@ impl Error {
         match self.kind() {
             ErrorKind::RateLimited => temporary_with_no_delay
                 .then_some("💡 Wait before retrying, consider exponential backoff"),
-            ErrorKind::Unavailable => {
-                temporary_with_no_delay.then_some("💡 Safe to retry immediately")
-            }
             ErrorKind::Busy => temporary.then_some("💡 Not now: try again later"),
             ErrorKind::NotFound => {
                 (!temporary).then_some("💡 Verify the resource identifier is correct")
@@ -172,7 +169,7 @@ impl Error {
             ErrorKind::BusinessRuleViolation => {
                 Some("💡 Review business logic and request parameters")
             }
-            ErrorKind::Conflict | ErrorKind::Internal => None,
+            ErrorKind::Conflict | ErrorKind::Unavailable | ErrorKind::Internal => None,
         }
     }
 }
@@ -349,7 +346,6 @@ mod tests {
             "  Caused by:",
             "    🔄 ⚠️ Unavailable connection timeout",
             &format!("      Location: {db_location}"),
-            "      💡 Safe to retry immediately",
             "",
         ]
         .join("\n");
@@ -416,11 +412,7 @@ mod tests {
 
     #[test]
     fn only_a_temporary_error_is_hinted_to_retry() {
-        let hints_to_retry = [
-            "💡 Wait before retrying",
-            "💡 Safe to retry immediately",
-            "💡 Not now: try again later",
-        ];
+        let hints_to_retry = ["💡 Wait before retrying", "💡 Not now: try again later"];
 
         for err in every_kind_with_every_status() {
             let debug = format!("{err:?}");
@@ -431,12 +423,14 @@ mod tests {
     }
 
     #[test]
-    fn an_unavailable_error_that_says_when_to_retry_is_not_hinted_to_retry_immediately() {
-        let err = Error::unavailable("payment service down");
-        assert!(format!("{err:?}").contains("💡 Safe to retry immediately"));
+    fn an_unavailable_error_has_no_hint_unless_it_is_retry_exhausted() {
+        for err in every_kind_with_every_status() {
+            if err.kind() == ErrorKind::Unavailable {
+                let hinted = format!("{err:?}").contains("💡");
 
-        let err = err.with_retry_after(Duration::from_secs(30));
-        assert!(!format!("{err:?}").contains("💡"), "\n{err:?}");
+                assert_eq!(hinted, err.is_retry_exhausted(), "\n{err:?}");
+            }
+        }
     }
 
     #[test]
@@ -603,6 +597,7 @@ mod tests {
     #[test]
     fn our_error_as_the_cause_of_an_external_error_is_printed_nested_and_ends_the_walk() {
         let ours = Error::unavailable("connection timeout")
+            .mark_retry_exhausted()
             .with_context("host", "db:5432")
             .with_source(Error::not_found("ROOT"));
         let ours_location = ours.location();
@@ -619,7 +614,7 @@ mod tests {
             "🛑 💥 Internal Error top".to_string(),
             format!("  Location: {}", err.location()),
             "  Caused by: request failed".to_string(),
-            "    └─ 🔄 ⚠️ Unavailable connection timeout".to_string(),
+            "    └─ ⛔ ⚠️ Unavailable connection timeout".to_string(),
             "         Context:".to_string(),
             "           • host: db:5432".to_string(),
             format!("         Location: {ours_location}"),
@@ -627,7 +622,7 @@ mod tests {
             "           🛑 🔍 Not Found ROOT".to_string(),
             format!("             Location: {}", root_location.unwrap()),
             "             💡 Verify the resource identifier is correct".to_string(),
-            "         💡 Safe to retry immediately".to_string(),
+            "         💡 Multiple retries failed, may need manual intervention".to_string(),
             String::new(),
         ]
         .join("\n");
@@ -691,7 +686,6 @@ mod tests {
             "    🛑 💥 Internal Error card not charged",
             "      Operation: charge",
             &format!("      Location: {ours_location}"),
-            "  💡 Safe to retry immediately",
             "",
         ]
         .join("\n");
@@ -752,7 +746,6 @@ mod tests {
             "      Caused by: level 1",
             "        └─ root",
             "    )",
-            "  💡 Safe to retry immediately",
             "",
         ]
         .join("\n");
@@ -830,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_prints_a_source_of_our_own_type_with_its_context_and_hint() {
+    fn debug_prints_a_source_of_our_own_type_with_its_context() {
         let db_error = Error::unavailable("connection timeout").with_context("host", "db:5432");
         let db_location = db_error.location();
         let service_error = Error::internal("query failed").with_source(db_error);
@@ -843,7 +836,6 @@ mod tests {
             "      Context:",
             "        • host: db:5432",
             &format!("      Location: {db_location}"),
-            "      💡 Safe to retry immediately",
             "",
         ]
         .join("\n");
