@@ -182,8 +182,8 @@ impl fmt::Display for ErrorStatus {
 ///
 /// `with_source()` attaches an `actionable_error::Error`, any other error type or an error that is
 /// already boxed, and [`std::error::Error::source`] reads it. `Debug` prints every cause once: a
-/// cause that is an `actionable_error::Error` in full, with its own operation, context and source,
-/// and any other cause in one line, as it displays.
+/// cause that is an `actionable_error::Error`, or a [`std::io::Error`] that holds one, in full, with
+/// its own operation, context and source, and any other cause in one line, as it displays.
 ///
 /// ```
 /// # use actionable_error::Error;

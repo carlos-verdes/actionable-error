@@ -1,6 +1,7 @@
 //! What `Debug` prints for an error, its kind and its status: the report a developer reads.
 
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind, ErrorStatus};
@@ -165,7 +166,11 @@ impl Error {
     }
 }
 
+/// An `io::Error` is opened, since its `source` skips the error it holds.
 fn as_our_own_type<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a Error> {
+    if let Some(io_error) = cause.downcast_ref::<io::Error>() {
+        return as_our_own_type(io_error.get_ref()?);
+    }
     cause
         .downcast_ref::<Error>()
         .or_else(|| cause.downcast_ref::<Arc<Error>>().map(AsRef::as_ref))
@@ -611,6 +616,90 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn our_error_inside_an_io_error_is_printed_in_full_and_once_wherever_the_io_error_is() {
+        let holders: [fn(Error) -> io::Error; 4] = [
+            |ours| io::Error::other(ours),
+            |ours| io::Error::other(io::Error::other(ours)),
+            |ours| io::Error::other(Arc::new(ours)),
+            |ours| io::Error::other(Box::new(ours)),
+        ];
+        let places: [fn(io::Error) -> Error; 2] = [
+            |held| Error::internal("top").with_source(held),
+            |held| {
+                Error::internal("top").with_source(ExternalError {
+                    msg: "request failed".into(),
+                    cause: Some(Box::new(held)),
+                })
+            },
+        ];
+
+        for kind in [ErrorKind::Internal, ErrorKind::Unavailable] {
+            for hold in holders {
+                for place in places {
+                    let ours = Error::new(kind, "card not charged")
+                        .with_operation("charge")
+                        .with_context("order", 42)
+                        .with_source(Error::not_found("ROOT"));
+                    let location = format!("Location: {}\n", ours.location());
+
+                    let debug = format!("{:?}", place(hold(ours)));
+
+                    for part in [
+                        "card not charged",
+                        "Operation: charge",
+                        "order: 42",
+                        &location,
+                        "ROOT",
+                    ] {
+                        assert_eq!(debug.matches(part).count(), 1, "{part}\n{debug}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn our_error_inside_an_io_error_is_printed_nested() {
+        let ours = Error::internal("card not charged").with_operation("charge");
+        let ours_location = ours.location();
+        let err =
+            Error::unavailable("payments are unavailable").with_source(io::Error::other(ours));
+
+        let expected = [
+            "🔄 ⚠️ Unavailable payments are unavailable",
+            &format!("  Location: {}", err.location()),
+            "  Caused by:",
+            "    🛑 💥 Internal Error card not charged",
+            "      Operation: charge",
+            &format!("      Location: {ours_location}"),
+            "  💡 Safe to retry immediately",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn an_io_error_that_does_not_hold_our_error_is_printed_as_it_displays() {
+        let held = io::Error::other(an_external_error_with_causes(1));
+        let err = Error::internal("top").with_source(io::Error::other(held));
+
+        let expected = [
+            "🛑 💥 Internal Error top",
+            &format!("  Location: {}", err.location()),
+            "  Caused by: level 1",
+            "    └─ root",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+
+        let no_error_held =
+            Error::internal("top").with_source(io::Error::from(io::ErrorKind::NotFound));
+        assert!(format!("{no_error_held:?}").contains("  Caused by: entity not found\n"));
     }
 
     #[test]
