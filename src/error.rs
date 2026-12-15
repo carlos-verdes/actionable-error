@@ -168,6 +168,8 @@ impl fmt::Display for ErrorStatus {
 ///
 /// `Debug` prints everything and is for a developer: it goes to a log, never to a user.
 /// [`Error::message`] gives the real message of an internal error, so it is not for a user either.
+/// Nor is the output of a tool that walks [`std::error::Error::source`]: it prints the text of
+/// every cause.
 ///
 /// ```
 /// # use actionable_error::Error;
@@ -184,6 +186,11 @@ impl fmt::Display for ErrorStatus {
 /// already boxed, and [`std::error::Error::source`] reads it. `Debug` prints every cause once: a
 /// cause that is an `actionable_error::Error`, or a [`std::io::Error`] that holds one, in full, with
 /// its own operation, context and source, and any other cause in one line, as it displays.
+///
+/// A wrapper that forwards `Display` and `source` to an `actionable_error::Error`, as
+/// `#[error(transparent)]` of thiserror does, is printed with its own `Debug` when that error is
+/// internal; when it is not, the wrapper shows its message but not its operation, context or
+/// location.
 ///
 /// ```
 /// # use actionable_error::Error;
@@ -556,10 +563,13 @@ impl Error {
     }
 }
 
+/// What `Display` prints for an internal error in place of its message.
+pub(crate) const TEXT_OF_AN_INTERNAL_ERROR: &str = "Internal server error";
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.kind == ErrorKind::Internal {
-            write!(f, "Internal server error")
+            write!(f, "{TEXT_OF_AN_INTERNAL_ERROR}")
         } else {
             write!(f, "{}", self.message)
         }

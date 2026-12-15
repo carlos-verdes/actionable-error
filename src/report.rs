@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 
-use crate::error::{Error, ErrorKind, ErrorStatus};
+use crate::error::{Error, ErrorKind, ErrorStatus, TEXT_OF_AN_INTERNAL_ERROR};
 
 impl ErrorKind {
     fn emoji(self) -> &'static str {
@@ -120,9 +120,20 @@ impl Error {
             if depth > MAX_PRINTED_CAUSES_OF_THE_SOURCE {
                 return writeln!(f, "  {}└─ ...", "  ".repeat(depth));
             }
-            match as_our_own_type(cause) {
-                Some(ours) => return fmt_cause_of_our_own_type(ours, depth, f),
-                None => fmt_external_cause(cause, depth, f)?,
+            if let Some(ours) = as_our_own_type(cause) {
+                return fmt_nested(&format!("{ours:?}"), depth, f);
+            }
+            if cause.to_string() == TEXT_OF_AN_INTERNAL_ERROR {
+                let report = format!("{cause:?}");
+                fmt_nested(&report, depth, f)?;
+                if cause
+                    .source()
+                    .is_some_and(|next| already_prints(&report, next))
+                {
+                    return Ok(());
+                }
+            } else {
+                fmt_in_one_line(cause, depth, f)?;
             }
         }
         Ok(())
@@ -177,13 +188,18 @@ fn as_our_own_type<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&
         .or_else(|| cause.downcast_ref::<Box<Error>>().map(AsRef::as_ref))
 }
 
-/// Its own `Debug` holds the rest of its chain, so it ends the walk of the causes.
-fn fmt_cause_of_our_own_type(
-    cause: &Error,
-    depth: usize,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    let report = format!("{cause:?}");
+/// A `next` with the generic text is another wrapper of our error, and the report holds the `Debug`
+/// of that wrapper in place of the text.
+fn already_prints(report: &str, next: &(dyn std::error::Error + 'static)) -> bool {
+    let text = match as_our_own_type(next) {
+        Some(ours) => ours.message().to_string(),
+        None => next.to_string(),
+    };
+    let headline = text.lines().next().unwrap_or_default();
+    headline == TEXT_OF_AN_INTERNAL_ERROR || report.contains(headline)
+}
+
+fn fmt_nested(report: &str, depth: usize, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let mut lines = report.lines();
     let indent = if depth == 0 {
         writeln!(f, "  Caused by:")?;
@@ -202,7 +218,7 @@ fn fmt_cause_of_our_own_type(
 }
 
 /// Printed with `Display`: the `Debug` of an external error may print its own causes again.
-fn fmt_external_cause(
+fn fmt_in_one_line(
     cause: &(dyn std::error::Error + 'static),
     depth: usize,
     f: &mut fmt::Formatter<'_>,
@@ -700,6 +716,117 @@ mod tests {
         let no_error_held =
             Error::internal("top").with_source(io::Error::from(io::ErrorKind::NotFound));
         assert!(format!("{no_error_held:?}").contains("  Caused by: entity not found\n"));
+    }
+
+    /// What `#[error(transparent)]` of thiserror writes.
+    #[derive(Debug)]
+    struct Forwarding(Error);
+
+    impl fmt::Display for Forwarding {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&self.0, f)
+        }
+    }
+
+    impl std::error::Error for Forwarding {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            std::error::Error::source(&self.0)
+        }
+    }
+
+    #[test]
+    fn a_wrapper_that_forwards_to_our_internal_error_is_printed_with_its_own_debug() {
+        let ours = Error::internal("card not charged")
+            .with_operation("charge")
+            .with_source(an_external_error_with_causes(1));
+        let ours_location = ours.location();
+        let err = Error::unavailable("payments are unavailable").with_source(Forwarding(ours));
+
+        let expected = [
+            "🔄 ⚠️ Unavailable payments are unavailable",
+            &format!("  Location: {}", err.location()),
+            "  Caused by:",
+            "    Forwarding(🛑 💥 Internal Error card not charged",
+            "      Operation: charge",
+            &format!("      Location: {ours_location}"),
+            "      Caused by: level 1",
+            "        └─ root",
+            "    )",
+            "  💡 Safe to retry immediately",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+        assert_eq!(err.to_string(), "payments are unavailable");
+    }
+
+    #[test]
+    fn each_cause_is_printed_once_below_a_wrapper_that_forwards_to_our_internal_error() {
+        let causes_of_ours: [fn() -> Error; 4] = [
+            || Error::internal("OURS").with_source(a_chain_of_our_own_type_down_to_root()),
+            || Error::internal("OURS").with_source(Forwarding(Error::internal("ROOT"))),
+            || Error::internal("OURS").with_source(io::Error::other(Error::internal("ROOT"))),
+            || {
+                Error::internal("OURS").with_source(ExternalError {
+                    msg: "request failed".into(),
+                    cause: Some(Box::new(Error::internal("ROOT"))),
+                })
+            },
+        ];
+
+        for ours in causes_of_ours {
+            let immediate = Error::internal("top").with_source(Forwarding(ours()));
+            let in_an_io_error =
+                Error::internal("top").with_source(io::Error::other(Forwarding(ours())));
+            let below_an_external_error = Error::internal("top").with_source(ExternalError {
+                msg: "gateway failed".into(),
+                cause: Some(Box::new(Forwarding(ours()))),
+            });
+
+            for err in [immediate, in_an_io_error, below_an_external_error] {
+                let debug = format!("{err:?}");
+                assert_eq!(debug.matches("OURS").count(), 1, "\n{debug}");
+                assert_eq!(debug.matches("ROOT").count(), 1, "\n{debug}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_causes_that_the_debug_of_a_wrapper_hides_are_still_printed() {
+        struct Opaque(Forwarding);
+
+        impl fmt::Debug for Opaque {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct("Opaque").finish_non_exhaustive()
+            }
+        }
+
+        impl fmt::Display for Opaque {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl std::error::Error for Opaque {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.0.source()
+            }
+        }
+
+        let ours = Error::internal("OURS").with_source(an_external_error_with_causes(1));
+        let err = Error::internal("top").with_source(Opaque(Forwarding(ours)));
+
+        let expected = [
+            "🛑 💥 Internal Error top",
+            &format!("  Location: {}", err.location()),
+            "  Caused by:",
+            "    Opaque { .. }",
+            "    └─ level 1",
+            "      └─ root",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
     }
 
     #[test]
