@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
 use std::time::Duration;
@@ -195,7 +194,7 @@ pub struct Error {
     /// Whether this error is worth retrying
     status: ErrorStatus,
     /// Human-readable error message
-    message: Cow<'static, str>,
+    message: String,
     /// The operation that was being performed
     operation: Option<&'static str>,
     /// Additional context as key-value pairs
@@ -218,15 +217,21 @@ impl Error {
     /// Create an error of the given kind, with the [default status](ErrorKind::default_status) of
     /// that kind: what the constructor named for a kind, such as [`Error::not_found`], gives.
     ///
+    /// The message may be any text. When the text comes from another error, [`Error::with_source`]
+    /// keeps that error whole and [`Error::with_context`] holds a detail, so the message can say
+    /// what this code was doing.
+    ///
     /// ```
     /// # use actionable_error::{Error, ErrorKind};
-    /// let kind = ErrorKind::Unavailable;
-    /// let down = Error::new(kind, "payment service down");
+    /// let refused = std::io::Error::other("connection refused");
+    /// let down = Error::new(ErrorKind::Unavailable, "could not charge the card")
+    ///     .with_context("order", 42)
+    ///     .with_source(refused);
     ///
     /// assert!(down.is_temporary());
     /// ```
     #[track_caller]
-    pub fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             status: kind.default_status(),
@@ -250,7 +255,7 @@ impl Error {
     /// assert!(taken.is_permanent());
     /// ```
     #[track_caller]
-    pub fn permanent(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn permanent(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             status: ErrorStatus::Permanent,
             ..Self::new(kind, message)
@@ -268,7 +273,7 @@ impl Error {
     /// assert!(behind.is_temporary());
     /// ```
     #[track_caller]
-    pub fn temporary(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn temporary(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             status: ErrorStatus::Temporary { retry_after: None },
             ..Self::new(kind, message)
@@ -277,37 +282,37 @@ impl Error {
 
     /// Create a "not found" error.
     #[track_caller]
-    pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::NotFound, message)
     }
 
     /// Create an "invalid input" error.
     #[track_caller]
-    pub fn invalid_input(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn invalid_input(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::InvalidInput, message)
     }
 
     /// Create a "conflict" error (e.g., optimistic concurrency failure).
     #[track_caller]
-    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Conflict, message)
     }
 
     /// Create an "unavailable" error (something the service depends on failed or cannot be reached).
     #[track_caller]
-    pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Unavailable, message)
     }
 
     /// Create an "internal" error (unexpected, needs investigation).
     #[track_caller]
-    pub fn internal(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn internal(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Internal, message)
     }
 
     /// Create a "business rule violation" error.
     #[track_caller]
-    pub fn business_rule_violation(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn business_rule_violation(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::BusinessRuleViolation, message)
     }
 
@@ -315,25 +320,25 @@ impl Error {
     ///
     /// The message is the reason the service does not do it now.
     #[track_caller]
-    pub fn busy(reason: impl Into<Cow<'static, str>>) -> Self {
+    pub fn busy(reason: impl Into<String>) -> Self {
         Self::new(ErrorKind::Busy, reason)
     }
 
     /// Create an "unauthorized" error (authentication missing or invalid).
     #[track_caller]
-    pub fn unauthorized(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn unauthorized(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Unauthorized, message)
     }
 
     /// Create a "forbidden" error (authenticated, but without permission).
     #[track_caller]
-    pub fn forbidden(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn forbidden(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Forbidden, message)
     }
 
     /// Create a "rate limited" error (too many requests).
     #[track_caller]
-    pub fn rate_limited(message: impl Into<Cow<'static, str>>) -> Self {
+    pub fn rate_limited(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::RateLimited, message)
     }
 
@@ -566,32 +571,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_message_and_no_context_ask_for_no_memory() {
-        let kind = ErrorKind::Internal;
-        let made = [
-            Error::new(kind, "m"),
-            Error::permanent(kind, "m"),
-            Error::temporary(kind, "m"),
-            Error::not_found("m"),
-            Error::invalid_input("m"),
-            Error::conflict("m"),
-            Error::unavailable("m"),
-            Error::internal("m"),
-            Error::business_rule_violation("m"),
-            Error::busy("m"),
-            Error::unauthorized("m"),
-            Error::forbidden("m"),
-            Error::rate_limited("m"),
-        ];
-
-        for err in made {
-            assert!(matches!(err.message, Cow::Borrowed("m")));
-            assert_eq!(err.context.capacity(), 0);
-            assert!(err.source.is_none());
-        }
-    }
-
-    #[test]
     fn an_error_with_no_operation_set_has_none_and_debug_prints_no_operation() {
         let err = Error::not_found("user not found");
 
@@ -607,10 +586,30 @@ mod tests {
     }
 
     #[test]
-    fn a_string_is_still_a_message() {
-        let err = Error::not_found(format!("user {} not found", 123));
+    fn a_message_may_be_any_text() {
+        let string = format!("user {} not found", 123);
+        let borrowed: &str = &string;
+        let other = Error::not_found(borrowed);
 
-        assert_eq!(format!("{}", err), "user 123 not found");
+        let kind = ErrorKind::Internal;
+        let made = [
+            Error::new(kind, borrowed),
+            Error::permanent(kind, &string),
+            Error::temporary(kind, other.message()),
+            Error::new(kind, string),
+        ];
+
+        for err in made {
+            assert_eq!(err.message(), "user 123 not found");
+        }
+    }
+
+    #[test]
+    fn a_string_given_as_the_message_is_not_copied() {
+        let message = String::from("user not found");
+        let text = message.as_ptr();
+
+        assert_eq!(Error::not_found(message).message().as_ptr(), text);
     }
 
     #[test]
@@ -628,24 +627,27 @@ mod tests {
         use ErrorStatus::Permanent;
 
         let temporary = ErrorStatus::Temporary { retry_after: None };
+        let string = String::from("m");
+        let borrowed: &str = &string;
         let every_kind = [
-            (Error::not_found("m"), NotFound, Permanent),
-            (Error::invalid_input("m"), InvalidInput, Permanent),
-            (Error::conflict("m"), Conflict, temporary),
-            (Error::unavailable("m"), Unavailable, temporary),
-            (Error::internal("m"), Internal, Permanent),
+            (Error::not_found(borrowed), NotFound, Permanent),
+            (Error::invalid_input(borrowed), InvalidInput, Permanent),
+            (Error::conflict(borrowed), Conflict, temporary),
+            (Error::unavailable(borrowed), Unavailable, temporary),
+            (Error::internal(borrowed), Internal, Permanent),
             (
-                Error::business_rule_violation("m"),
+                Error::business_rule_violation(borrowed),
                 BusinessRuleViolation,
                 Permanent,
             ),
-            (Error::unauthorized("m"), Unauthorized, Permanent),
-            (Error::forbidden("m"), Forbidden, Permanent),
-            (Error::rate_limited("m"), RateLimited, temporary),
-            (Error::busy("m"), Busy, temporary),
+            (Error::unauthorized(borrowed), Unauthorized, Permanent),
+            (Error::forbidden(borrowed), Forbidden, Permanent),
+            (Error::rate_limited(borrowed), RateLimited, temporary),
+            (Error::busy(borrowed), Busy, temporary),
         ];
 
         for (err, kind, default_status) in every_kind {
+            assert_eq!(err.message(), "m");
             assert_eq!(kind.default_status(), default_status);
             assert_eq!(err.kind(), kind);
             assert_eq!(err.status(), default_status);
