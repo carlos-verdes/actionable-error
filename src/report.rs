@@ -118,7 +118,11 @@ impl Error {
     }
 }
 
-struct PrintedCauses(Vec<PrintedCause>);
+#[derive(Default)]
+struct PrintedCauses {
+    causes: Vec<PrintedCause>,
+    debug_of_the_first: String,
+}
 
 enum PrintedCause {
     Ours {
@@ -142,58 +146,36 @@ impl PrintedCauses {
         chain
             .into_iter()
             .rev()
-            .fold(Self(Vec::new()), Self::with_the_cause_above)
+            .fold(Self::default(), Self::with_the_cause_above)
     }
 
     fn with_the_cause_above(mut self, cause: &(dyn std::error::Error + 'static)) -> Self {
-        let printed = if let Some(ours) = as_our_own_type(cause) {
+        let ours = as_our_own_type(cause);
+        let debug = ours.map_or_else(|| format!("{cause:?}"), |ours| format!("{ours:?}"));
+        let printed = if ours.is_some() {
             PrintedCause::Ours {
-                report: format!("{ours:?}"),
+                report: debug.clone(),
             }
         } else {
-            let debug = format!("{cause:?}");
-            let holds_more = self.lacks_a_report_in(&debug);
-            if holds_more && self.is_all_in(&debug) {
-                self.0.clear();
+            let besides_its_source = debug.replacen(&self.debug_of_the_first, "", 1);
+            let skips_a_report = holds_a_report_of_ours(&besides_its_source);
+            if skips_a_report && debug.contains(&self.to_string()) {
+                self.causes.clear();
             }
             PrintedCause::External {
                 text: cause.to_string(),
-                debug_with_our_report: holds_more.then_some(debug),
+                debug_with_our_report: skips_a_report.then(|| debug.clone()),
             }
         };
-        self.0.insert(0, printed);
+        self.causes.insert(0, printed);
+        self.debug_of_the_first = debug;
         self
-    }
-
-    fn lacks_a_report_in(&self, debug: &str) -> bool {
-        holds_a_report_of_ours(debug)
-            && holds_a_report_of_ours(
-                &self
-                    .reports()
-                    .fold(without_indentation(debug), |left, report| {
-                        left.replace(&without_indentation(report), "")
-                    }),
-            )
-    }
-
-    fn reports(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().filter_map(|cause| match cause {
-            PrintedCause::Ours { report } => Some(report.as_str()),
-            PrintedCause::External {
-                debug_with_our_report,
-                ..
-            } => debug_with_our_report.as_deref(),
-        })
-    }
-
-    fn is_all_in(&self, debug: &str) -> bool {
-        without_indentation(debug).contains(&without_indentation(&self.to_string()))
     }
 }
 
 impl fmt::Display for PrintedCauses {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (depth, cause) in self.0.iter().enumerate() {
+        for (depth, cause) in self.causes.iter().enumerate() {
             if depth > MAX_PRINTED_CAUSES_OF_THE_SOURCE {
                 return writeln!(f, "  {}{TRUNCATION_MARKER}", "  ".repeat(depth));
             }
@@ -246,10 +228,6 @@ fn as_our_own_type<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&
         .downcast_ref::<Error>()
         .or_else(|| cause.downcast_ref::<Arc<Error>>().map(AsRef::as_ref))
         .or_else(|| cause.downcast_ref::<Box<Error>>().map(AsRef::as_ref))
-}
-
-fn without_indentation(report: &str) -> String {
-    report.split_inclusive('\n').map(str::trim_start).collect()
 }
 
 fn fmt_nested(report: &str, depth: usize, f: &mut fmt::Formatter<'_>) -> fmt::Result {
