@@ -934,14 +934,13 @@ mod tests {
     }
 
     #[test]
-    fn test_internal_error_display_is_generic() {
+    fn display_hides_the_message_of_an_internal_error_and_debug_prints_every_detail() {
         let err = Error::internal("database connection pool exhausted")
             .with_operation("acquire_connection")
             .with_context("pool", "primary");
 
-        // Display hides the real message to avoid leaking internals to users
         assert_eq!(format!("{}", err), "Internal server error");
-        // Debug still exposes the full details for developers
+
         let debug = format!("{:?}", err);
         assert!(debug.contains("database connection pool exhausted"));
         assert!(debug.contains("acquire_connection"));
