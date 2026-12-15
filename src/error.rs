@@ -160,6 +160,24 @@ impl fmt::Display for ErrorStatus {
 ///
 /// An error can be sent to and shared between threads.
 ///
+/// # What a User May See
+///
+/// What `Display` prints may reach a user: the message, or a generic text for an internal error. So
+/// a message holds nothing private, such as a host, a table or a query: those go in the context or
+/// the source, which `Display` never prints.
+///
+/// `Debug` prints everything and is for a developer: it goes to a log, never to a user.
+/// [`Error::message`] gives the real message of an internal error, so it is not for a user either.
+///
+/// ```
+/// # use actionable_error::Error;
+/// let error = Error::unavailable("orders are unavailable, try again later")
+///     .with_context("host", "db-1.internal");
+///
+/// assert!(!error.to_string().contains("db-1.internal"));
+/// assert!(format!("{error:?}").contains("db-1.internal"));
+/// ```
+///
 /// # Error Chaining
 ///
 /// `with_source()` attaches an `actionable_error::Error`, any other error type or an error that is
@@ -169,7 +187,7 @@ impl fmt::Display for ErrorStatus {
 ///
 /// ```
 /// # use actionable_error::Error;
-/// let db_error = Error::unavailable("Database connection timeout")
+/// let db_error = Error::unavailable("User data is unavailable")
 ///     .with_operation("connect")
 ///     .with_context("host", "localhost:5432");
 ///
@@ -217,9 +235,9 @@ impl Error {
     /// Create an error of the given kind, with the [default status](ErrorKind::default_status) of
     /// that kind: what the constructor named for a kind, such as [`Error::not_found`], gives.
     ///
-    /// The message may be any text. When the text comes from another error, [`Error::with_source`]
-    /// keeps that error whole and [`Error::with_context`] holds a detail, so the message can say
-    /// what this code was doing.
+    /// The message may be any text [a user may see](Error#what-a-user-may-see). When the text comes
+    /// from another error, [`Error::with_source`] keeps that error whole and
+    /// [`Error::with_context`] holds a detail, so the message can say what this code was doing.
     ///
     /// ```
     /// # use actionable_error::{Error, ErrorKind};
@@ -268,7 +286,7 @@ impl Error {
     ///
     /// ```
     /// # use actionable_error::{Error, ErrorKind};
-    /// let behind = Error::temporary(ErrorKind::NotFound, "the order is not in the read model yet");
+    /// let behind = Error::temporary(ErrorKind::NotFound, "the order is not ready yet");
     ///
     /// assert!(behind.is_temporary());
     /// ```
@@ -348,7 +366,8 @@ impl Error {
         self
     }
 
-    /// Add context as a key-value pair.
+    /// Add context as a key-value pair: a detail for a developer, which
+    /// [`Display` never prints](Error#what-a-user-may-see).
     pub fn with_context(mut self, key: &'static str, value: impl fmt::Display) -> Self {
         self.context.push((key, value.to_string()));
         self
@@ -383,7 +402,7 @@ impl Error {
     ///     .with_retry_after(Duration::from_secs(30));
     /// let maintenance = Error::busy("maintenance for the next 15 minutes")
     ///     .with_retry_after(Duration::from_secs(15 * 60));
-    /// let behind = Error::not_found("the order is not in the read model yet")
+    /// let behind = Error::not_found("the order is not ready yet")
     ///     .with_retry_after(Duration::from_millis(200));
     ///
     /// assert_eq!(limited.retry_after(), Some(Duration::from_secs(30)));
@@ -420,7 +439,7 @@ impl Error {
     ///     })
     /// }
     ///
-    /// let down = || Error::unavailable("the database is down");
+    /// let down = || Error::unavailable("orders are unavailable");
     ///
     /// let first = next_wait(down().with_attempts(1)).unwrap();
     /// assert_eq!(first, Duration::from_millis(200));
@@ -511,7 +530,8 @@ impl Error {
         self.retries.as_ref()?.last_wait
     }
 
-    /// Get the message, which `Display` hides for an internal error.
+    /// Get the message, which `Display` hides for an internal error: it is
+    /// [not for a user](Error#what-a-user-may-see).
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -528,7 +548,8 @@ impl Error {
 
     /// Get the location where the error was created.
     ///
-    /// Call the constructor in a closure, `map_err(|m| Error::unavailable(m))`: passed by name,
+    /// Call the constructor in a closure, as in
+    /// `map_err(|e| Error::unavailable("orders are unavailable").with_source(e))`: passed by name,
     /// `map_err(Error::unavailable)`, it gives a location inside the standard library.
     pub fn location(&self) -> &'static Location<'static> {
         self.location

@@ -5,7 +5,7 @@ An error that says what its caller can do about it: its kind, and whether to ret
 ```rust
 use actionable_error::{Error, ErrorKind};
 
-let unavailable = Error::unavailable("Database connection timeout")
+let unavailable = Error::unavailable("Orders are unavailable")
     .with_operation("connect")
     .with_context("host", "localhost:5432");
 
