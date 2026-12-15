@@ -159,6 +159,8 @@ impl fmt::Display for ErrorStatus {
 /// - Capture rich context for debugging
 /// - Keep structure flat and queryable
 ///
+/// An error can be sent to and shared between threads.
+///
 /// # Error Chaining
 ///
 /// `with_source()` attaches an `actionable_error::Error`, any other error type or an error that is
