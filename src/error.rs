@@ -121,7 +121,7 @@ impl ErrorKind {
 ///
 /// let down = Error::unavailable("payment service down");
 /// assert_eq!(down.status(), ErrorStatus::Temporary { retry_after: None });
-/// assert_eq!(down.persist().status(), ErrorStatus::Persistent);
+/// assert_eq!(down.mark_retry_exhausted().status(), ErrorStatus::RetryExhausted);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ErrorStatus {
@@ -132,9 +132,10 @@ pub enum ErrorStatus {
         /// How long to wait before a retry, when the author of the error said.
         retry_after: Option<Duration>,
     },
-    /// Was retried but still failing - escalate or give up. The code that retried a temporary
-    /// error and gave up marks it with [`Error::persist`].
-    Persistent,
+    /// Stop retrying - the error was worth retrying, it was retried, and the code that retried
+    /// stopped and marked it with [`Error::mark_retry_exhausted`]. Unlike a permanent error, the
+    /// same request may still succeed later.
+    RetryExhausted,
 }
 
 impl fmt::Display for ErrorStatus {
@@ -142,7 +143,7 @@ impl fmt::Display for ErrorStatus {
         let s = match self {
             ErrorStatus::Permanent => "Permanent",
             ErrorStatus::Temporary { .. } => "Temporary",
-            ErrorStatus::Persistent => "Persistent",
+            ErrorStatus::RetryExhausted => "Retry Exhausted",
         };
         write!(f, "{}", s)
     }
@@ -401,7 +402,7 @@ impl Error {
     /// // The policy is this code's own: three attempts, and each wait twice the last one.
     /// fn next_wait(error: Error) -> Result<Duration> {
     ///     if error.attempts().unwrap_or_default() >= 3 {
-    ///         return Err(error.persist());
+    ///         return Err(error.mark_retry_exhausted());
     ///     }
     ///     Ok(match error.last_wait() {
     ///         None => Duration::from_millis(200),
@@ -418,7 +419,7 @@ impl Error {
     /// assert_eq!(second, Duration::from_millis(400));
     ///
     /// let gave_up = next_wait(down().with_attempts(3).with_last_wait(second)).unwrap_err();
-    /// assert!(gave_up.is_persistent());
+    /// assert!(gave_up.is_retry_exhausted());
     /// ```
     pub fn with_attempts(mut self, attempts: u32) -> Self {
         self.retries.get_or_insert_default().attempts = Some(attempts);
@@ -435,24 +436,23 @@ impl Error {
         self
     }
 
-    /// Mark a temporary error as persistent: for the code that retried it and gave up.
+    /// Mark a temporary error as retry exhausted: for the code that retried it and stopped.
     ///
-    /// A permanent or persistent error is returned unchanged. This crate retries nothing itself,
-    /// and nothing else makes a persistent error. A persistent error carries no delay before a
-    /// retry: the one given with [`Error::with_retry_after`] is dropped. The attempts and the last
-    /// wait are kept.
+    /// An error that is permanent, or already retry exhausted, is returned unchanged. This crate
+    /// retries nothing itself, and nothing else gives this status. The delay given with
+    /// [`Error::with_retry_after`] is dropped; the attempts and the last wait are kept.
     ///
     /// ```
     /// # use actionable_error::Error;
     /// let down = Error::unavailable("payment service down");
     /// // retried, and it still fails
-    /// let gave_up = down.persist();
+    /// let gave_up = down.mark_retry_exhausted();
     ///
-    /// assert!(gave_up.is_persistent());
+    /// assert!(gave_up.is_retry_exhausted());
     /// ```
-    pub fn persist(mut self) -> Self {
+    pub fn mark_retry_exhausted(mut self) -> Self {
         if self.is_temporary() {
-            self.status = ErrorStatus::Persistent;
+            self.status = ErrorStatus::RetryExhausted;
         }
         self
     }
@@ -477,9 +477,9 @@ impl Error {
         self.status == ErrorStatus::Permanent
     }
 
-    /// Check if this error is persistent (was retried and still fails).
-    pub fn is_persistent(&self) -> bool {
-        self.status == ErrorStatus::Persistent
+    /// Check if this error is retry exhausted (was retried, and the code that retried stopped).
+    pub fn is_retry_exhausted(&self) -> bool {
+        self.status == ErrorStatus::RetryExhausted
     }
 
     /// Get how long to wait before a retry, when the author of the error said: any temporary
@@ -487,7 +487,7 @@ impl Error {
     pub fn retry_after(&self) -> Option<Duration> {
         match self.status {
             ErrorStatus::Temporary { retry_after } => retry_after,
-            ErrorStatus::Permanent | ErrorStatus::Persistent => None,
+            ErrorStatus::Permanent | ErrorStatus::RetryExhausted => None,
         }
     }
 
@@ -664,47 +664,47 @@ mod tests {
     }
 
     #[test]
-    fn a_temporary_error_persisted_is_persistent() {
-        let err = Error::unavailable("payment service down").persist();
+    fn a_temporary_error_marked_retry_exhausted_is_retry_exhausted() {
+        let err = Error::unavailable("payment service down").mark_retry_exhausted();
 
-        assert_eq!(err.status(), ErrorStatus::Persistent);
-        assert!(err.is_persistent());
+        assert_eq!(err.status(), ErrorStatus::RetryExhausted);
+        assert!(err.is_retry_exhausted());
         assert!(!err.is_temporary());
     }
 
     #[test]
-    fn a_permanent_error_persisted_stays_permanent() {
-        let err = Error::not_found("user not found").persist();
+    fn a_permanent_error_marked_retry_exhausted_stays_permanent() {
+        let err = Error::not_found("user not found").mark_retry_exhausted();
 
         assert_eq!(err.status(), ErrorStatus::Permanent);
-        assert!(!err.is_persistent());
+        assert!(!err.is_retry_exhausted());
     }
 
     #[test]
-    fn a_persistent_error_persisted_stays_persistent() {
+    fn a_retry_exhausted_error_marked_again_stays_retry_exhausted() {
         let err = Error::unavailable("payment service down")
-            .persist()
-            .persist();
+            .mark_retry_exhausted()
+            .mark_retry_exhausted();
 
-        assert_eq!(err.status(), ErrorStatus::Persistent);
+        assert_eq!(err.status(), ErrorStatus::RetryExhausted);
     }
 
     #[test]
-    fn persist_keeps_everything_but_the_status_and_the_delay_before_a_retry() {
+    fn mark_retry_exhausted_keeps_everything_but_the_status_and_the_delay_before_a_retry() {
         let temporary = Error::unavailable("payment service down")
             .with_operation("charge")
             .with_context("order", 42)
             .with_source(Error::internal("connection refused"));
         let location = temporary.location();
 
-        let persistent = temporary.persist();
+        let marked = temporary.mark_retry_exhausted();
 
-        assert_eq!(persistent.kind(), ErrorKind::Unavailable);
-        assert_eq!(persistent.message(), "payment service down");
-        assert_eq!(persistent.operation(), Some("charge"));
-        assert_eq!(persistent.context(), [("order", "42".to_string())]);
-        assert!(format!("{:?}", persistent.source()).contains("connection refused"));
-        assert_eq!(persistent.location(), location);
+        assert_eq!(marked.kind(), ErrorKind::Unavailable);
+        assert_eq!(marked.message(), "payment service down");
+        assert_eq!(marked.operation(), Some("charge"));
+        assert_eq!(marked.context(), [("order", "42".to_string())]);
+        assert!(format!("{:?}", marked.source()).contains("connection refused"));
+        assert_eq!(marked.location(), location);
     }
 
     #[test]
@@ -750,10 +750,10 @@ mod tests {
     }
 
     #[test]
-    fn a_persistent_error_given_a_delay_before_a_retry_becomes_temporary_and_keeps_it() {
+    fn a_retry_exhausted_error_given_a_delay_before_a_retry_becomes_temporary_and_keeps_it() {
         let delay = Duration::from_secs(30);
         let err = Error::unavailable("payment service down")
-            .persist()
+            .mark_retry_exhausted()
             .with_retry_after(delay);
 
         assert!(err.is_temporary());
@@ -761,12 +761,12 @@ mod tests {
     }
 
     #[test]
-    fn persist_drops_the_delay_before_a_retry() {
+    fn mark_retry_exhausted_drops_the_delay_before_a_retry() {
         let err = Error::rate_limited("quota exceeded")
             .with_retry_after(Duration::from_secs(30))
-            .persist();
+            .mark_retry_exhausted();
 
-        assert!(err.is_persistent());
+        assert!(err.is_retry_exhausted());
         assert_eq!(err.retry_after(), None);
     }
 
@@ -786,7 +786,7 @@ mod tests {
             Error::not_found("m"),
             Error::unavailable("m"),
             Error::unavailable("m").with_retry_after(Duration::from_secs(30)),
-            Error::unavailable("m").persist(),
+            Error::unavailable("m").mark_retry_exhausted(),
         ];
 
         for err in every_status {
@@ -800,14 +800,14 @@ mod tests {
     }
 
     #[test]
-    fn persist_keeps_the_attempts_and_the_last_wait() {
+    fn mark_retry_exhausted_keeps_the_attempts_and_the_last_wait() {
         let last_wait = Duration::from_millis(400);
         let err = Error::unavailable("the database is down")
             .with_attempts(3)
             .with_last_wait(last_wait)
-            .persist();
+            .mark_retry_exhausted();
 
-        assert!(err.is_persistent());
+        assert!(err.is_retry_exhausted());
         assert_eq!(err.attempts(), Some(3));
         assert_eq!(err.last_wait(), Some(last_wait));
     }
@@ -832,7 +832,7 @@ mod tests {
         let boxed: Box<dyn std::error::Error + Send + Sync> =
             Box::new(std::io::Error::other("disk full"));
 
-        let err = Error::internal("Failed to persist event").with_source(boxed);
+        let err = Error::internal("Failed to store event").with_source(boxed);
 
         assert_eq!(
             err.source().map(ToString::to_string).as_deref(),
@@ -968,6 +968,9 @@ mod tests {
                 "Temporary"
             );
         }
-        assert_eq!(format!("{}", ErrorStatus::Persistent), "Persistent");
+        assert_eq!(
+            format!("{}", ErrorStatus::RetryExhausted),
+            "Retry Exhausted"
+        );
     }
 }

@@ -33,7 +33,7 @@ impl ErrorStatus {
         match self {
             ErrorStatus::Permanent => "\u{1F6D1}",
             ErrorStatus::Temporary { .. } => "\u{1F504}",
-            ErrorStatus::Persistent => "\u{26D4}",
+            ErrorStatus::RetryExhausted => "\u{26D4}",
         }
     }
 }
@@ -136,7 +136,7 @@ impl Error {
 
     fn hint(&self) -> Option<&'static str> {
         let (temporary, retry_after) = match self.status() {
-            ErrorStatus::Persistent => {
+            ErrorStatus::RetryExhausted => {
                 return Some("💡 Multiple retries failed, may need manual intervention")
             }
             ErrorStatus::Permanent => (false, None),
@@ -305,8 +305,11 @@ mod tests {
     }
 
     #[test]
-    fn debug_hints_that_retries_failed_for_a_persistent_unavailable_error() {
-        let debug = format!("{:?}", Error::unavailable("payment service down").persist());
+    fn debug_hints_that_retries_failed_for_a_retry_exhausted_unavailable_error() {
+        let debug = format!(
+            "{:?}",
+            Error::unavailable("payment service down").mark_retry_exhausted()
+        );
 
         assert!(debug.contains("⛔ ⚠️ Unavailable payment service down"));
         assert!(debug.contains("💡 Multiple retries failed, may need manual intervention"));
@@ -374,7 +377,7 @@ mod tests {
             [
                 Error::permanent(kind, "m"),
                 Error::temporary(kind, "m"),
-                Error::temporary(kind, "m").persist(),
+                Error::temporary(kind, "m").mark_retry_exhausted(),
                 Error::temporary(kind, "m").with_retry_after(Duration::from_secs(30)),
             ]
         })
@@ -382,11 +385,11 @@ mod tests {
     }
 
     #[test]
-    fn a_persistent_error_of_any_kind_hints_that_retries_failed() {
+    fn a_retry_exhausted_error_of_any_kind_hints_that_retries_failed() {
         for err in every_kind_with_every_status() {
             let hinted = format!("{err:?}").contains("💡 Multiple retries failed");
 
-            assert_eq!(hinted, err.is_persistent(), "\n{err:?}");
+            assert_eq!(hinted, err.is_retry_exhausted(), "\n{err:?}");
         }
     }
 
@@ -451,7 +454,10 @@ mod tests {
                 "🔄 Temporary"
             );
         }
-        assert!(format!("{:?}", ErrorStatus::Persistent).contains("⛔"));
+        assert_eq!(
+            format!("{:?}", ErrorStatus::RetryExhausted),
+            "⛔ Retry Exhausted"
+        );
     }
 
     #[derive(Debug)]
@@ -484,8 +490,8 @@ mod tests {
             cause: Some(Box::new(root)),
         };
 
-        let err = Error::internal("Failed to persist event")
-            .with_operation("persist")
+        let err = Error::internal("Failed to store event")
+            .with_operation("store")
             .with_source(mid);
 
         let debug = format!("{:?}", err);
