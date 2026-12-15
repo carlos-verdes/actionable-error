@@ -95,13 +95,13 @@ impl ErrorKind {
     /// permanent (don't retry).
     ///
     /// [`Error::new`] and the named constructors, such as [`Error::not_found`], give this status;
-    /// [`Error::temporary`] and [`Error::permanent`] give another.
+    /// [`Error::temporary`], [`Error::permanent`] and [`Error::with_retry_after`] give another.
     pub fn default_status(self) -> ErrorStatus {
         match self {
             ErrorKind::Conflict
             | ErrorKind::Unavailable
             | ErrorKind::RateLimited
-            | ErrorKind::Busy => ErrorStatus::Temporary,
+            | ErrorKind::Busy => ErrorStatus::Temporary { retry_after: None },
             ErrorKind::NotFound
             | ErrorKind::InvalidInput
             | ErrorKind::Internal
@@ -117,10 +117,10 @@ impl ErrorKind {
 /// ```
 /// use actionable_error::{Error, ErrorKind, ErrorStatus};
 ///
-/// assert_eq!(ErrorKind::Unavailable.default_status(), ErrorStatus::Temporary);
+/// assert_eq!(ErrorKind::NotFound.default_status(), ErrorStatus::Permanent);
 ///
 /// let down = Error::unavailable("payment service down");
-/// assert_eq!(down.status(), ErrorStatus::Temporary);
+/// assert_eq!(down.status(), ErrorStatus::Temporary { retry_after: None });
 /// assert_eq!(down.persist().status(), ErrorStatus::Persistent);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,7 +128,10 @@ pub enum ErrorStatus {
     /// Don't retry - the error is permanent (e.g., validation failure, not found)
     Permanent,
     /// Safe to retry - the error is temporary (e.g., network timeout, rate limit)
-    Temporary,
+    Temporary {
+        /// How long to wait before a retry, when the author of the error said.
+        retry_after: Option<Duration>,
+    },
     /// Was retried but still failing - escalate or give up. The code that retried a temporary
     /// error and gave up marks it with [`Error::persist`].
     Persistent,
@@ -138,7 +141,7 @@ impl fmt::Display for ErrorStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
             ErrorStatus::Permanent => "Permanent",
-            ErrorStatus::Temporary => "Temporary",
+            ErrorStatus::Temporary { .. } => "Temporary",
             ErrorStatus::Persistent => "Persistent",
         };
         write!(f, "{}", s)
@@ -198,8 +201,6 @@ pub struct Error {
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     /// Location where the error was created (file:line:column)
     location: &'static Location<'static>,
-    /// How long to wait before a retry, which only a temporary error says
-    retry_after: Option<Duration>,
 }
 
 impl Error {
@@ -223,7 +224,6 @@ impl Error {
             context: Vec::new(),
             source: None,
             location: Location::caller(),
-            retry_after: None,
         }
     }
 
@@ -258,7 +258,7 @@ impl Error {
     #[track_caller]
     pub fn temporary(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            status: ErrorStatus::Temporary,
+            status: ErrorStatus::Temporary { retry_after: None },
             ..Self::new(kind, message)
         }
     }
@@ -347,10 +347,13 @@ impl Error {
         self
     }
 
-    /// Say how long to wait before a retry: for any temporary error whose author knows, such as a
-    /// rate limit that names its delay or a maintenance window that names its end.
+    /// Say how long to wait before a retry, which makes the error temporary whatever its status was:
+    /// the author who gives a delay says the error is worth retrying.
     ///
-    /// A permanent or persistent error is returned unchanged, with no delay.
+    /// Code that adds a delay to an error it did not make asks [`Error::is_temporary`] first.
+    ///
+    /// An error of any kind may carry one: a rate limit, a maintenance window, or a read model that
+    /// is behind its write, with an estimate of when it catches up.
     ///
     /// ```
     /// # use actionable_error::Error;
@@ -360,17 +363,18 @@ impl Error {
     ///     .with_retry_after(Duration::from_secs(30));
     /// let maintenance = Error::busy("maintenance for the next 15 minutes")
     ///     .with_retry_after(Duration::from_secs(15 * 60));
-    /// let missing = Error::not_found("user not found")
-    ///     .with_retry_after(Duration::from_secs(30));
+    /// let behind = Error::not_found("the order is not in the read model yet")
+    ///     .with_retry_after(Duration::from_millis(200));
     ///
     /// assert_eq!(limited.retry_after(), Some(Duration::from_secs(30)));
     /// assert_eq!(maintenance.retry_after(), Some(Duration::from_secs(15 * 60)));
-    /// assert_eq!(missing.retry_after(), None);
+    /// assert_eq!(behind.retry_after(), Some(Duration::from_millis(200)));
+    /// assert!(behind.is_temporary());
     /// ```
     pub fn with_retry_after(mut self, delay: Duration) -> Self {
-        if self.status == ErrorStatus::Temporary {
-            self.retry_after = Some(delay);
-        }
+        self.status = ErrorStatus::Temporary {
+            retry_after: Some(delay),
+        };
         self
     }
 
@@ -389,9 +393,8 @@ impl Error {
     /// assert!(gave_up.is_persistent());
     /// ```
     pub fn persist(mut self) -> Self {
-        if self.status == ErrorStatus::Temporary {
+        if self.is_temporary() {
             self.status = ErrorStatus::Persistent;
-            self.retry_after = None;
         }
         self
     }
@@ -408,7 +411,7 @@ impl Error {
 
     /// Check if this error is temporary (worth retrying).
     pub fn is_temporary(&self) -> bool {
-        self.status == ErrorStatus::Temporary
+        matches!(self.status, ErrorStatus::Temporary { .. })
     }
 
     /// Check if this error is permanent (don't retry).
@@ -424,7 +427,10 @@ impl Error {
     /// Get how long to wait before a retry, when the author of the error said: any temporary
     /// error may carry it, with [`Error::with_retry_after`], and no other error does.
     pub fn retry_after(&self) -> Option<Duration> {
-        self.retry_after
+        match self.status {
+            ErrorStatus::Temporary { retry_after } => retry_after,
+            ErrorStatus::Permanent | ErrorStatus::Persistent => None,
+        }
     }
 
     /// Get the message, which `Display` hides for an internal error.
@@ -542,13 +548,14 @@ mod tests {
     #[test]
     fn the_constructor_named_for_a_kind_gives_that_kind_and_its_default_status() {
         use ErrorKind::*;
-        use ErrorStatus::{Permanent, Temporary};
+        use ErrorStatus::Permanent;
 
+        let temporary = ErrorStatus::Temporary { retry_after: None };
         let every_kind = [
             (Error::not_found("m"), NotFound, Permanent),
             (Error::invalid_input("m"), InvalidInput, Permanent),
-            (Error::conflict("m"), Conflict, Temporary),
-            (Error::unavailable("m"), Unavailable, Temporary),
+            (Error::conflict("m"), Conflict, temporary),
+            (Error::unavailable("m"), Unavailable, temporary),
             (Error::internal("m"), Internal, Permanent),
             (
                 Error::business_rule_violation("m"),
@@ -557,8 +564,8 @@ mod tests {
             ),
             (Error::unauthorized("m"), Unauthorized, Permanent),
             (Error::forbidden("m"), Forbidden, Permanent),
-            (Error::rate_limited("m"), RateLimited, Temporary),
-            (Error::busy("m"), Busy, Temporary),
+            (Error::rate_limited("m"), RateLimited, temporary),
+            (Error::busy("m"), Busy, temporary),
         ];
 
         for (err, kind, default_status) in every_kind {
@@ -574,7 +581,10 @@ mod tests {
         let behind = Error::temporary(ErrorKind::NotFound, "not in the read model yet");
         let taken = Error::permanent(ErrorKind::Conflict, "the name is already taken");
 
-        assert_eq!(behind.status(), ErrorStatus::Temporary);
+        assert_eq!(
+            behind.status(),
+            ErrorStatus::Temporary { retry_after: None }
+        );
         assert_eq!(taken.status(), ErrorStatus::Permanent);
     }
 
@@ -651,26 +661,28 @@ mod tests {
             let err = err.with_retry_after(delay);
 
             assert_eq!(err.retry_after(), Some(delay));
-            assert_eq!(err.status(), ErrorStatus::Temporary);
+            assert!(err.is_temporary());
         }
     }
 
     #[test]
-    fn a_permanent_error_ignores_a_delay_before_a_retry() {
-        let err = Error::not_found("user not found").with_retry_after(Duration::from_secs(30));
+    fn a_permanent_error_given_a_delay_before_a_retry_becomes_temporary_and_keeps_it() {
+        let delay = Duration::from_millis(200);
+        let err = Error::not_found("not in the read model yet").with_retry_after(delay);
 
-        assert_eq!(err.retry_after(), None);
-        assert_eq!(err.status(), ErrorStatus::Permanent);
+        assert!(err.is_temporary());
+        assert_eq!(err.retry_after(), Some(delay));
     }
 
     #[test]
-    fn a_persistent_error_ignores_a_delay_before_a_retry() {
+    fn a_persistent_error_given_a_delay_before_a_retry_becomes_temporary_and_keeps_it() {
+        let delay = Duration::from_secs(30);
         let err = Error::unavailable("payment service down")
             .persist()
-            .with_retry_after(Duration::from_secs(30));
+            .with_retry_after(delay);
 
-        assert_eq!(err.retry_after(), None);
-        assert_eq!(err.status(), ErrorStatus::Persistent);
+        assert!(err.is_temporary());
+        assert_eq!(err.retry_after(), Some(delay));
     }
 
     #[test]
@@ -679,6 +691,7 @@ mod tests {
             .with_retry_after(Duration::from_secs(30))
             .persist();
 
+        assert!(err.is_persistent());
         assert_eq!(err.retry_after(), None);
     }
 
@@ -819,7 +832,6 @@ mod tests {
         let err = Error::busy("maintenance in progress");
 
         assert_eq!(err.kind(), ErrorKind::Busy);
-        assert_eq!(err.status(), ErrorStatus::Temporary);
         assert!(err.is_temporary());
         assert_eq!(format!("{}", err), "maintenance in progress");
     }
@@ -833,7 +845,12 @@ mod tests {
     #[test]
     fn test_error_status_display_no_emoji() {
         assert_eq!(format!("{}", ErrorStatus::Permanent), "Permanent");
-        assert_eq!(format!("{}", ErrorStatus::Temporary), "Temporary");
+        for retry_after in [None, Some(Duration::from_secs(30))] {
+            assert_eq!(
+                format!("{}", ErrorStatus::Temporary { retry_after }),
+                "Temporary"
+            );
+        }
         assert_eq!(format!("{}", ErrorStatus::Persistent), "Persistent");
     }
 }

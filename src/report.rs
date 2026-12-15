@@ -32,7 +32,7 @@ impl ErrorStatus {
     fn emoji(self) -> &'static str {
         match self {
             ErrorStatus::Permanent => "\u{1F6D1}",
-            ErrorStatus::Temporary => "\u{1F504}",
+            ErrorStatus::Temporary { .. } => "\u{1F504}",
             ErrorStatus::Persistent => "\u{26D4}",
         }
     }
@@ -119,23 +119,24 @@ impl Error {
     }
 
     fn hint(&self) -> Option<&'static str> {
-        let permanent = match self.status() {
+        let (temporary, retry_after) = match self.status() {
             ErrorStatus::Persistent => {
                 return Some("💡 Multiple retries failed, may need manual intervention")
             }
-            ErrorStatus::Permanent => true,
-            ErrorStatus::Temporary => false,
+            ErrorStatus::Permanent => (false, None),
+            ErrorStatus::Temporary { retry_after } => (true, retry_after),
         };
-        let temporary = !permanent;
+        let temporary_with_no_delay = temporary && retry_after.is_none();
 
         match self.kind() {
-            ErrorKind::RateLimited => {
-                temporary.then_some("💡 Wait before retrying, consider exponential backoff")
+            ErrorKind::RateLimited => temporary_with_no_delay
+                .then_some("💡 Wait before retrying, consider exponential backoff"),
+            ErrorKind::Unavailable => {
+                temporary_with_no_delay.then_some("💡 Safe to retry immediately")
             }
-            ErrorKind::Unavailable => temporary.then_some("💡 Safe to retry immediately"),
             ErrorKind::Busy => temporary.then_some("💡 Not now: try again later"),
             ErrorKind::NotFound => {
-                permanent.then_some("💡 Verify the resource identifier is correct")
+                (!temporary).then_some("💡 Verify the resource identifier is correct")
             }
             ErrorKind::Unauthorized => Some("💡 Check authentication credentials"),
             ErrorKind::Forbidden => Some("💡 Insufficient permissions for this operation"),
@@ -194,6 +195,8 @@ fn fmt_external_cause(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -214,7 +217,7 @@ mod tests {
     #[test]
     fn debug_prints_the_delay_before_a_retry_between_the_location_and_the_causes() {
         let err = Error::rate_limited("quota exceeded")
-            .with_retry_after(std::time::Duration::from_secs(30))
+            .with_retry_after(Duration::from_secs(30))
             .with_source(std::io::Error::other("429 from upstream"));
 
         let expected = [
@@ -222,7 +225,6 @@ mod tests {
             &format!("  Location: {}", err.location()),
             "  Retry after: 30s",
             "  Caused by: 429 from upstream",
-            "  💡 Wait before retrying, consider exponential backoff",
             "",
         ]
         .join("\n");
@@ -328,6 +330,7 @@ mod tests {
                 Error::permanent(kind, "m"),
                 Error::temporary(kind, "m"),
                 Error::temporary(kind, "m").persist(),
+                Error::temporary(kind, "m").with_retry_after(Duration::from_secs(30)),
             ]
         })
         .collect()
@@ -359,6 +362,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unavailable_error_that_says_when_to_retry_is_not_hinted_to_retry_immediately() {
+        let err = Error::unavailable("payment service down");
+        assert!(format!("{err:?}").contains("💡 Safe to retry immediately"));
+
+        let err = err.with_retry_after(Duration::from_secs(30));
+        assert!(!format!("{err:?}").contains("💡"), "\n{err:?}");
+    }
+
+    #[test]
+    fn a_rate_limited_error_that_says_when_to_retry_is_not_hinted_to_back_off() {
+        let err = Error::rate_limited("quota exceeded");
+        assert!(format!("{err:?}").contains("💡 Wait before retrying"));
+
+        let err = err.with_retry_after(Duration::from_secs(30));
+        assert!(!format!("{err:?}").contains("💡"), "\n{err:?}");
+    }
+
+    #[test]
     fn only_a_permanent_not_found_error_is_hinted_to_verify_the_identifier() {
         for err in every_kind_with_every_status() {
             let hinted = format!("{err:?}").contains("💡 Verify the resource identifier");
@@ -379,7 +400,12 @@ mod tests {
     #[test]
     fn test_error_status_debug_with_emoji() {
         assert!(format!("{:?}", ErrorStatus::Permanent).contains("🛑"));
-        assert!(format!("{:?}", ErrorStatus::Temporary).contains("🔄"));
+        for retry_after in [None, Some(Duration::from_secs(30))] {
+            assert_eq!(
+                format!("{:?}", ErrorStatus::Temporary { retry_after }),
+                "🔄 Temporary"
+            );
+        }
         assert!(format!("{:?}", ErrorStatus::Persistent).contains("⛔"));
     }
 
