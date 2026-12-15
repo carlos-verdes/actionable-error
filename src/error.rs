@@ -356,6 +356,9 @@ impl Error {
 
     /// Attach a source error: an `actionable_error::Error`, any other error type or an error that
     /// is already boxed, as in [Error Chaining](Error#error-chaining).
+    ///
+    /// A text is accepted too, but give the error itself when there is one: only that can be asked
+    /// which error it was.
     pub fn with_source(
         mut self,
         source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -842,6 +845,25 @@ mod tests {
             err.source().map(ToString::to_string).as_deref(),
             Some("disk full")
         );
+    }
+
+    #[test]
+    fn a_text_can_be_a_source_and_debug_prints_it_as_the_cause() {
+        let string = String::from("disk full");
+        let borrowed: &str = &string;
+
+        let made = [
+            Error::internal("Failed to store event").with_source(borrowed),
+            Error::internal("Failed to store event").with_source(string),
+        ];
+
+        for err in made {
+            assert_eq!(
+                err.source().map(ToString::to_string).as_deref(),
+                Some("disk full")
+            );
+            assert!(format!("{err:?}").contains("\n  Caused by: disk full\n"));
+        }
     }
 
     #[test]
