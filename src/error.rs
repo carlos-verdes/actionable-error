@@ -201,9 +201,13 @@ pub struct Error {
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     /// Location where the error was created (file:line:column)
     location: &'static Location<'static>,
-    /// How many attempts were made so far, if the code that retries said
+    /// What the code that retries recorded, boxed to keep the error small
+    retries: Option<Box<Retries>>,
+}
+
+#[derive(Default)]
+struct Retries {
     attempts: Option<u32>,
-    /// How long the caller waited before the last attempt, if the code that retries said
     last_wait: Option<Duration>,
 }
 
@@ -228,8 +232,7 @@ impl Error {
             context: Vec::new(),
             source: None,
             location: Location::caller(),
-            attempts: None,
-            last_wait: None,
+            retries: None,
         }
     }
 
@@ -418,7 +421,7 @@ impl Error {
     /// assert!(gave_up.is_persistent());
     /// ```
     pub fn with_attempts(mut self, attempts: u32) -> Self {
-        self.attempts = Some(attempts);
+        self.retries.get_or_insert_default().attempts = Some(attempts);
         self
     }
 
@@ -428,7 +431,7 @@ impl Error {
     /// A new error starts with none, so the code that retries gives it to each new error. The
     /// status of the error does not change.
     pub fn with_last_wait(mut self, last_wait: Duration) -> Self {
-        self.last_wait = Some(last_wait);
+        self.retries.get_or_insert_default().last_wait = Some(last_wait);
         self
     }
 
@@ -490,12 +493,12 @@ impl Error {
 
     /// Get how many attempts were made so far, when the code that retries said.
     pub fn attempts(&self) -> Option<u32> {
-        self.attempts
+        self.retries.as_ref()?.attempts
     }
 
     /// Get how long the caller waited before the last attempt, when the code that retries said.
     pub fn last_wait(&self) -> Option<Duration> {
-        self.last_wait
+        self.retries.as_ref()?.last_wait
     }
 
     /// Get the message, which `Display` hides for an internal error.
@@ -592,6 +595,13 @@ mod tests {
 
         assert_eq!(err.operation(), None);
         assert!(!format!("{:?}", err).contains("Operation:"));
+    }
+
+    #[test]
+    fn an_error_is_small_enough_that_clippy_warns_no_caller_of_a_large_err_variant() {
+        const RESULT_LARGE_ERR_THRESHOLD: usize = 128;
+
+        assert!(std::mem::size_of::<Error>() < RESULT_LARGE_ERR_THRESHOLD);
     }
 
     #[test]
@@ -764,6 +774,7 @@ mod tests {
     fn an_error_has_no_attempts_and_no_last_wait_by_default() {
         let err = Error::unavailable("the database is down");
 
+        assert!(err.retries.is_none());
         assert_eq!(err.attempts(), None);
         assert_eq!(err.last_wait(), None);
     }
