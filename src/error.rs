@@ -192,13 +192,12 @@ impl fmt::Display for ErrorStatus {
 /// an `actionable_error::Error`, or a [`std::io::Error`] that holds one, in full, with its own
 /// operation, context and source, and any other in one line, as it displays.
 ///
-/// A wrapper that forwards `Display` and `source` to an `actionable_error::Error`, as
-/// `#[error(transparent)]` of thiserror does, is printed with its own `Debug` when that error is
-/// internal; when it is not, the wrapper shows its message but not its operation, context or
-/// location.
+/// An error of another type may hold an `actionable_error::Error` that its `source` skips, as
+/// `#[error(transparent)]` of thiserror does. The report then prints the `Debug` of that other error
+/// below its line, with our error in it. It cannot detect a hand-written `Debug` that leaves our
+/// error out, or an error that keeps ours only as a `String`.
 ///
-/// Each cause is printed once, unless the `Debug` of such a wrapper leaves out a part of its causes:
-/// the report then prints them below it.
+/// A cause is printed once, or again when that `Debug` does not hold it as the report prints it.
 ///
 /// ```
 /// # use actionable_error::Error;
@@ -571,13 +570,10 @@ impl Error {
     }
 }
 
-/// What `Display` prints for an internal error in place of its message.
-pub(crate) const TEXT_OF_AN_INTERNAL_ERROR: &str = "Internal server error";
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.kind == ErrorKind::Internal {
-            write!(f, "{TEXT_OF_AN_INTERNAL_ERROR}")
+            write!(f, "Internal server error")
         } else {
             write!(f, "{}", self.message)
         }

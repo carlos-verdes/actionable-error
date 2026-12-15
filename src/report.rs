@@ -4,9 +4,10 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 
-use crate::error::{Error, ErrorKind, ErrorStatus, TEXT_OF_AN_INTERNAL_ERROR};
+use crate::error::{Error, ErrorKind, ErrorStatus};
 
 const MAX_PRINTED_CAUSES_OF_THE_SOURCE: usize = 5;
+const MAX_FOLLOWED_CAUSES: usize = 32;
 const TRUNCATION_MARKER: &str = "└─ ...";
 
 impl ErrorKind {
@@ -113,25 +114,121 @@ impl Error {
     }
 
     fn fmt_causes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (depth, cause) in causes_of(self).enumerate() {
+        write!(f, "{}", PrintedCauses::of(self))
+    }
+}
+
+struct PrintedCauses(Vec<PrintedCause>);
+
+enum PrintedCause {
+    Ours {
+        report: String,
+    },
+    External {
+        text: String,
+        debug_with_our_report: Option<String>,
+    },
+}
+
+impl PrintedCauses {
+    fn of(error: &(dyn std::error::Error + 'static)) -> Self {
+        let mut chain = Vec::new();
+        for cause in causes_of(error).take(MAX_FOLLOWED_CAUSES) {
+            chain.push(cause);
+            if as_our_own_type(cause).is_some() {
+                break;
+            }
+        }
+        chain
+            .into_iter()
+            .rev()
+            .fold(Self(Vec::new()), Self::with_the_cause_above)
+    }
+
+    fn with_the_cause_above(mut self, cause: &(dyn std::error::Error + 'static)) -> Self {
+        let printed = if let Some(ours) = as_our_own_type(cause) {
+            PrintedCause::Ours {
+                report: format!("{ours:?}"),
+            }
+        } else {
+            let debug = format!("{cause:?}");
+            let holds_more = self.lacks_a_report_in(&debug);
+            if holds_more && self.is_all_in(&debug) {
+                self.0.clear();
+            }
+            PrintedCause::External {
+                text: cause.to_string(),
+                debug_with_our_report: holds_more.then_some(debug),
+            }
+        };
+        self.0.insert(0, printed);
+        self
+    }
+
+    fn lacks_a_report_in(&self, debug: &str) -> bool {
+        holds_a_report_of_ours(debug)
+            && holds_a_report_of_ours(
+                &self
+                    .reports()
+                    .fold(without_indentation(debug), |left, report| {
+                        left.replace(&without_indentation(report), "")
+                    }),
+            )
+    }
+
+    fn reports(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|cause| match cause {
+            PrintedCause::Ours { report } => Some(report.as_str()),
+            PrintedCause::External {
+                debug_with_our_report,
+                ..
+            } => debug_with_our_report.as_deref(),
+        })
+    }
+
+    fn is_all_in(&self, debug: &str) -> bool {
+        without_indentation(debug).contains(&without_indentation(&self.to_string()))
+    }
+}
+
+impl fmt::Display for PrintedCauses {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (depth, cause) in self.0.iter().enumerate() {
             if depth > MAX_PRINTED_CAUSES_OF_THE_SOURCE {
                 return writeln!(f, "  {}{TRUNCATION_MARKER}", "  ".repeat(depth));
             }
-            if let Some(ours) = as_our_own_type(cause) {
-                return fmt_nested(&format!("{ours:?}"), depth, f);
-            }
-            if displays_as_our_internal_error(cause) {
-                let report = format!("{cause:?}");
-                fmt_nested(&report, depth, f)?;
-                if already_prints_every_cause_of(&report, cause) {
-                    return Ok(());
+            match cause {
+                PrintedCause::Ours { report } => fmt_nested(report, depth, f)?,
+                PrintedCause::External {
+                    text,
+                    debug_with_our_report,
+                } => {
+                    fmt_in_one_line(text, depth, f)?;
+                    if let Some(debug) = debug_with_our_report {
+                        fmt_indented(debug.lines(), depth, f)?;
+                    }
                 }
-            } else {
-                fmt_in_one_line(cause, depth, f)?;
             }
         }
         Ok(())
     }
+}
+
+/// A report is told by its line `Status:` and, below it, its line `Location: file:line:column`.
+fn holds_a_report_of_ours(debug: &str) -> bool {
+    debug
+        .lines()
+        .map(str::trim_start)
+        .skip_while(|line| !line.starts_with("Status: "))
+        .filter_map(|line| line.strip_prefix("Location: "))
+        .any(is_a_file_a_line_and_a_column)
+}
+
+fn is_a_file_a_line_and_a_column(location: &str) -> bool {
+    let is_a_number = |part: &str| part.parse::<u32>().is_ok();
+    let from_the_end: Vec<&str> = location.rsplitn(3, ':').collect();
+
+    matches!(from_the_end[..], [column, line, _file] if is_a_number(column) && is_a_number(line))
 }
 
 fn causes_of<'a>(
@@ -151,68 +248,42 @@ fn as_our_own_type<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&
         .or_else(|| cause.downcast_ref::<Box<Error>>().map(AsRef::as_ref))
 }
 
-fn displays_as_our_internal_error(cause: &(dyn std::error::Error + 'static)) -> bool {
-    cause.to_string() == TEXT_OF_AN_INTERNAL_ERROR
-}
-
-fn already_prints_every_cause_of(report: &str, cause: &(dyn std::error::Error + 'static)) -> bool {
-    for (depth, cause) in causes_of(cause).enumerate() {
-        if depth > MAX_PRINTED_CAUSES_OF_THE_SOURCE && report.contains(TRUNCATION_MARKER) {
-            return true;
-        }
-        if !already_prints(report, cause) {
-            return false;
-        }
-        if as_our_own_type(cause).is_some() {
-            return true;
-        }
-    }
-    true
-}
-
-/// A part of the `Debug` of our error, or of a wrapper of it, is not enough: the rest may be hidden.
-fn already_prints(report: &str, cause: &(dyn std::error::Error + 'static)) -> bool {
-    let whole_debug = match as_our_own_type(cause) {
-        Some(ours) => format!("{ours:?}"),
-        None if displays_as_our_internal_error(cause) => format!("{cause:?}"),
-        None => return report.contains(cause.to_string().lines().next().unwrap_or_default()),
-    };
-    without_indentation(report).contains(&without_indentation(&whole_debug))
-}
-
 fn without_indentation(report: &str) -> String {
     report.split_inclusive('\n').map(str::trim_start).collect()
 }
 
 fn fmt_nested(report: &str, depth: usize, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let mut lines = report.lines();
-    let indent = if depth == 0 {
+    if depth == 0 {
         writeln!(f, "  Caused by:")?;
+    } else {
+        fmt_in_one_line(lines.next().unwrap_or_default(), depth, f)?;
+    }
+    fmt_indented(lines, depth, f)
+}
+
+fn fmt_in_one_line(text: &str, depth: usize, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if depth == 0 {
+        writeln!(f, "  Caused by: {text}")
+    } else {
+        writeln!(f, "  {}└─ {text}", "  ".repeat(depth))
+    }
+}
+
+fn fmt_indented(
+    lines: std::str::Lines<'_>,
+    depth: usize,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    let indent = if depth == 0 {
         "    ".to_string()
     } else {
-        let arrow_indent = "  ".repeat(depth + 1);
-        if let Some(headline) = lines.next() {
-            writeln!(f, "{arrow_indent}└─ {headline}")?;
-        }
-        format!("{arrow_indent}   ")
+        format!("  {}   ", "  ".repeat(depth))
     };
     for line in lines {
         writeln!(f, "{indent}{line}")?;
     }
     Ok(())
-}
-
-/// Printed with `Display`: the `Debug` of an external error may print its own causes again.
-fn fmt_in_one_line(
-    cause: &(dyn std::error::Error + 'static),
-    depth: usize,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    if depth == 0 {
-        writeln!(f, "  Caused by: {cause}")
-    } else {
-        writeln!(f, "  {}└─ {cause}", "  ".repeat(depth))
-    }
 }
 
 #[cfg(test)]
@@ -680,18 +751,215 @@ mod tests {
 
     /// What `#[error(transparent)]` of thiserror writes.
     #[derive(Debug)]
-    struct Forwarding(Error);
+    struct Forwarding<E>(E);
 
-    impl fmt::Display for Forwarding {
+    impl<E: std::error::Error> fmt::Display for Forwarding<E> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             fmt::Display::fmt(&self.0, f)
         }
     }
 
-    impl std::error::Error for Forwarding {
+    impl<E: std::error::Error> std::error::Error for Forwarding<E> {
         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            std::error::Error::source(&self.0)
+            self.0.source()
         }
+    }
+
+    #[derive(Debug)]
+    struct AddsATextAndSkipsItsCause<E>(E);
+
+    impl<E: std::error::Error> fmt::Display for AddsATextAndSkipsItsCause<E> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "basket: {}", self.0)
+        }
+    }
+
+    impl<E: std::error::Error> std::error::Error for AddsATextAndSkipsItsCause<E> {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.0.source()
+        }
+    }
+
+    #[derive(Debug)]
+    struct GivesItsCause<E>(E);
+
+    impl<E: std::error::Error> fmt::Display for GivesItsCause<E> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("checkout failed")
+        }
+    }
+
+    impl<E: std::error::Error + 'static> std::error::Error for GivesItsCause<E> {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn our_error_of_any_kind_held_by_a_wrapper_is_printed_in_full_and_once() {
+        type Boxed = Box<dyn std::error::Error + Send + Sync>;
+        let wrappers = [
+            (
+                "forwarding",
+                (|ours| Box::new(Forwarding(ours))) as fn(Error) -> Boxed,
+            ),
+            ("with a text added", |ours| {
+                Box::new(AddsATextAndSkipsItsCause(ours))
+            }),
+            ("two wrappers", |ours| {
+                Box::new(Forwarding(Forwarding(ours)))
+            }),
+            ("a wrapper that gives a forwarding one", |ours| {
+                Box::new(GivesItsCause(Forwarding(ours)))
+            }),
+            ("a wrapper that gives our error", |ours| {
+                Box::new(GivesItsCause(ours))
+            }),
+            ("a forwarding one around one that gives our error", |ours| {
+                Box::new(Forwarding(GivesItsCause(ours)))
+            }),
+            ("in an Arc", |ours| Box::new(Arc::new(Forwarding(ours)))),
+            ("in a Box", |ours| Box::new(Box::new(Forwarding(ours)))),
+            ("in an io::Error", |ours| {
+                Box::new(io::Error::other(Forwarding(ours)))
+            }),
+            ("an io::Error in an Arc", |ours| {
+                Box::new(Arc::new(io::Error::other(ours)))
+            }),
+        ];
+
+        for (name, wrap) in wrappers {
+            for kind in [ErrorKind::Internal, ErrorKind::Unavailable] {
+                let other = Error::conflict("OTHER").with_context("version", 5);
+                let ours = Error::new(kind, "OURS")
+                    .with_operation("charge")
+                    .with_context("host", "db-1")
+                    .with_source(other);
+                let headline = format!("{kind:?} OURS\n");
+                let location = format!("Location: {}\n", ours.location());
+                let debug = format!("{:?}", Error::internal("top").with_source(wrap(ours)));
+
+                for part in [
+                    headline.as_str(),
+                    "Operation: charge",
+                    "host: db-1",
+                    &location,
+                    "OTHER",
+                    "version: 5",
+                ] {
+                    assert_eq!(debug.matches(part).count(), 1, "{name}: {part}\n{debug}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_text_that_a_wrapper_adds_is_printed_above_its_debug() {
+        let ours = Error::conflict("card expired").with_operation("charge");
+        let ours_location = ours.location();
+        let err = Error::internal("top").with_source(AddsATextAndSkipsItsCause(ours));
+
+        let expected = [
+            "🛑 💥 Internal Error top",
+            "  Status: permanent",
+            &format!("  Location: {}", err.location()),
+            "  Caused by: basket: card expired",
+            "    AddsATextAndSkipsItsCause(🔄 ⚔️ Conflict card expired",
+            "      Status: temporary",
+            "      Operation: charge",
+            &format!("      Location: {ours_location}"),
+            "    )",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn a_wrapper_that_gives_our_error_is_printed_in_one_line_above_our_error() {
+        let ours = Error::conflict("card expired");
+        let ours_location = ours.location();
+        let err = Error::internal("top").with_source(GivesItsCause(ours));
+
+        let expected = [
+            "🛑 💥 Internal Error top",
+            "  Status: permanent",
+            &format!("  Location: {}", err.location()),
+            "  Caused by: checkout failed",
+            "    └─ 🔄 ⚔️ Conflict card expired",
+            "         Status: temporary",
+            &format!("         Location: {ours_location}"),
+            "",
+        ]
+        .join("\n");
+        assert_eq!(format!("{err:?}"), expected);
+    }
+
+    #[test]
+    fn an_external_error_that_holds_no_report_of_ours_is_printed_in_one_line() {
+        struct DebugIsItsText(&'static str);
+
+        impl fmt::Debug for DebugIsItsText {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "DEBUG {}", self.0)
+            }
+        }
+
+        impl fmt::Display for DebugIsItsText {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+
+        impl std::error::Error for DebugIsItsText {}
+
+        for text in [
+            "Internal server error",
+            "Status: permanent, Location: src/main.rs:1:2",
+            "redirected\nStatus: 302\nLocation: /login",
+            "delayed\nStatus: waiting\nLocation: 10:30",
+        ] {
+            let debug = format!(
+                "{:?}",
+                Error::internal("top").with_source(DebugIsItsText(text))
+            );
+
+            assert!(
+                debug.ends_with(&format!("  Caused by: {text}\n")),
+                "\n{debug}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_that_gives_itself_ends_with_the_truncation_marker() {
+        #[derive(Debug)]
+        struct GivesItself;
+
+        impl fmt::Display for GivesItself {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("again")
+            }
+        }
+
+        impl std::error::Error for GivesItself {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(self)
+            }
+        }
+
+        let debug = format!("{:?}", Error::internal("top").with_source(GivesItself));
+
+        assert!(debug.ends_with("└─ ...\n"), "\n{debug}");
+    }
+
+    #[test]
+    fn the_alternate_debug_of_our_error_is_the_same_report() {
+        let err = Error::internal("top")
+            .with_context("order", 42)
+            .with_source(Forwarding(Error::conflict("card expired")));
+
+        assert_eq!(format!("{err:#?}"), format!("{err:?}"));
     }
 
     #[test]
@@ -706,7 +974,7 @@ mod tests {
             "🔄 ⚠️ Unavailable payments are unavailable",
             "  Status: temporary",
             &format!("  Location: {}", err.location()),
-            "  Caused by:",
+            "  Caused by: Internal server error",
             "    Forwarding(🛑 💥 Internal Error card not charged",
             "      Status: permanent",
             "      Operation: charge",
@@ -799,8 +1067,7 @@ mod tests {
             "🛑 💥 Internal Error top",
             "  Status: permanent",
             &format!("  Location: {}", err.location()),
-            "  Caused by:",
-            "    Opaque { .. }",
+            "  Caused by: Internal server error",
             "    └─ level 1",
             "      └─ root",
             "",
@@ -850,15 +1117,28 @@ mod tests {
 
                     let shown = debug.contains("host: db-1")
                         && debug.contains(&format!("Location: {location}\n"));
-                    let cannot_be_opened =
-                        place_name == "in a wrapper" && kind != ErrorKind::Internal;
-                    if !shown && !cannot_be_opened {
+                    if !shown {
                         hidden.push(format!("{debug_name}, {place_name}, {kind}"));
                     }
                 }
             }
         }
         assert!(hidden.is_empty(), "{hidden:#?}");
+    }
+
+    #[test]
+    fn an_external_cause_is_printed_unless_the_debug_of_the_wrapper_prints_it_as_a_cause() {
+        let ours_without_its_causes = |ours: &Error, f: &mut fmt::Formatter<'_>| {
+            let report = format!("{ours:?}");
+            let (without_causes, _) = report.split_once("  Caused by:").unwrap();
+            write!(f, "Http {{ timeout: 30, error: {without_causes}}}")
+        };
+        let ours = Error::unavailable("OURS").with_source(io::Error::other("timeout"));
+        let wrapper = WithDebug(ours, ours_without_its_causes);
+        let debug = format!("{:?}", Error::internal("top").with_source(wrapper));
+
+        assert!(debug.contains("Http { timeout: 30"), "\n{debug}");
+        assert!(debug.contains("└─ timeout\n"), "\n{debug}");
     }
 
     #[test]
