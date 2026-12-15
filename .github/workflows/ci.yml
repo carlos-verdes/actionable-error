@@ -4,5 +4,14 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: .githooks/pre-push
+  minimum-rust-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test on the rust-version of Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].rust_version')
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" test

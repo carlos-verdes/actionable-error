@@ -15,4 +15,6 @@ assert!(unavailable.is_temporary());
 
 The design is the one of [Stop Forwarding Errors, Start Designing Them](https://fast.github.io/blog/stop-forwarding-errors-start-designing-them/).
 
+The minimum Rust version is 1.95.
+
 To run the checks of CI before every push: `git config core.hooksPath .githooks`.
