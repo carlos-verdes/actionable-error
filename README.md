@@ -159,12 +159,21 @@ assert_eq!(
 
 Most apps need none. If yours has one, make our error its source, and the report prints ours in full below it. With [thiserror](https://docs.rs/thiserror):
 
-```rust,ignore
+```rust
+use actionable_error::Error;
+
 #[derive(Debug, thiserror::Error)]
 enum CheckoutError {
     #[error("payment failed")]
-    Payment(#[from] actionable_error::Error),
+    Payment(#[from] Error),
 }
+
+let ours = Error::unavailable("the bank is unavailable").with_operation("charge_card");
+let error = Error::internal("checkout failed").with_source(CheckoutError::from(ours));
+
+let report = format!("{error:?}");
+assert!(report.contains("Caused by: payment failed"));
+assert!(report.contains("Operation: charge_card"));
 ```
 
 `#[source]` and a field named `source` do the same. `#[error(transparent)]` does not: it skips our error, and the report loses its operation, context and location.

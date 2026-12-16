@@ -7,5 +7,8 @@ license = "MIT"
 repository = "https://github.com/funkode-io/actionable-error"
 description = "An error that says what its caller can do about it, and what a developer needs to debug it"
 
+[dev-dependencies]
+thiserror = "2"
+
 [lints.rust]
 unsafe_code = "forbid"
