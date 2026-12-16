@@ -362,7 +362,8 @@ impl Error {
         Self::new(ErrorKind::RateLimited, message)
     }
 
-    /// Set the operation being performed when the error occurred.
+    /// Set the operation being performed when the error occurred. An error has one: a second call
+    /// replaces it.
     pub fn with_operation(mut self, operation: &'static str) -> Self {
         self.operation = Some(operation);
         self
@@ -575,6 +576,15 @@ mod tests {
 
         assert_eq!(err.operation(), None);
         assert!(!format!("{:?}", err).contains("Operation:"));
+    }
+
+    #[test]
+    fn a_second_operation_replaces_the_first() {
+        let err = Error::not_found("order not found")
+            .with_operation("find_order")
+            .with_operation("send_invoice");
+
+        assert_eq!(err.operation(), Some("send_invoice"));
     }
 
     #[test]

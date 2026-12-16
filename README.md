@@ -52,7 +52,77 @@ assert_eq!(
 
 ## Wrap
 
-Give an error of another library as the source:
+Each layer makes its own error, with its own operation and context, and gives the error below as its source:
+
+```rust
+use actionable_error::{Error, Result};
+
+fn load_orders() -> Result<Vec<String>> {
+    Err(Error::unavailable("orders are unavailable")
+        .with_operation("load_orders")
+        .with_context("host", "db-1"))
+}
+
+fn add_item_to_basket(sku: &str) -> Result<()> {
+    let _orders = load_orders().map_err(|error| {
+        Error::unavailable("the item was not added, try again later")
+            .with_operation("add_item_to_basket")
+            .with_context("sku", sku)
+            .with_source(error)
+    })?;
+    Ok(())
+}
+
+let error = add_item_to_basket("A-42").unwrap_err();
+
+let location = error.location();
+let location_below = load_orders().unwrap_err().location();
+assert_eq!(
+    format!("{error:?}"),
+    format!(
+        "\
+🔄 ⚠️ Unavailable the item was not added, try again later
+  Status: temporary
+  Operation: add_item_to_basket
+  Context:
+    • sku: A-42
+  Location: {location}
+  Caused by:
+    🔄 ⚠️ Unavailable orders are unavailable
+      Status: temporary
+      Operation: load_orders
+      Context:
+        • host: db-1
+      Location: {location_below}
+"
+    )
+);
+```
+
+The caller acts on the kind and the status of the new error, so choose them for your caller: they are not copied from the source.
+
+A function with no operation of its own to report adds its context to the same error and returns it:
+
+```rust
+use actionable_error::{Error, Result};
+
+fn find_customer(id: u32) -> Result<String> {
+    Err(Error::not_found("customer not found").with_context("customer", id))
+}
+
+fn customer_of_order(order: u32) -> Result<String> {
+    find_customer(7).map_err(|error| error.with_context("order", order))
+}
+
+let error = customer_of_order(42).unwrap_err();
+
+assert_eq!(
+    error.context(),
+    [("customer", "7".to_string()), ("order", "42".to_string())]
+);
+```
+
+An error of another library is a source too:
 
 ```rust
 use actionable_error::{Error, Result};
@@ -82,29 +152,6 @@ assert_eq!(
   Caused by: invalid digit found in string
 "
     )
-);
-```
-
-An error that is already an `actionable_error::Error` needs no wrapper. Add what you know and return it: its kind still tells the caller what to do. Make it the source of a new error only when your caller must act on another kind.
-
-```rust
-use actionable_error::{Error, ErrorKind, Result};
-
-fn find_customer(id: u32) -> Result<String> {
-    Err(Error::not_found("customer not found").with_context("customer", id))
-}
-
-fn send_invoice(order: u32) -> Result<()> {
-    let _customer = find_customer(7).map_err(|error| error.with_context("order", order))?;
-    Ok(())
-}
-
-let error = send_invoice(42).unwrap_err();
-
-assert_eq!(error.kind(), ErrorKind::NotFound);
-assert_eq!(
-    error.context(),
-    [("customer", "7".to_string()), ("order", "42".to_string())]
 );
 ```
 
