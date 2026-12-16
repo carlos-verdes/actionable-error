@@ -192,12 +192,10 @@ impl fmt::Display for ErrorStatus {
 /// an `actionable_error::Error`, or a [`std::io::Error`] that holds one, in full, with its own
 /// operation, context and source, and any other in one line, as it displays.
 ///
-/// An error of another type may hold an `actionable_error::Error` that its `source` skips, as
-/// `#[error(transparent)]` of thiserror does. The report then prints the `Debug` of that other error
-/// below its line, with our error in it. It cannot detect a hand-written `Debug` that leaves our
-/// error out, or an error that keeps ours only as a `String`.
-///
-/// A cause is printed once, or again when that `Debug` does not hold it as the report prints it.
+/// An app rarely needs an error type of its own: `with_operation` and `with_context` add its details
+/// to this one. An app that has one names ours as its source, in thiserror with `#[source]`,
+/// `#[from]` or a field `source`. `#[error(transparent)]` skips our error, so the report does not
+/// have its message, operation, context or location.
 ///
 /// ```
 /// # use actionable_error::Error;
