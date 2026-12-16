@@ -192,10 +192,10 @@ impl fmt::Display for ErrorStatus {
 /// an `actionable_error::Error`, or a [`std::io::Error`] that holds one, in full, with its own
 /// operation, context and source, and any other in one line, as it displays.
 ///
-/// An app rarely needs an error type of its own: `with_operation` and `with_context` add its details
-/// to this one. An app that has one names ours as its source, in thiserror with `#[source]`,
-/// `#[from]` or a field `source`. `#[error(transparent)]` skips our error, so the report does not
-/// have its message, operation, context or location.
+/// Most apps need no error type of their own. One that has it
+/// [names ours as the source](crate#with-an-error-type-of-your-own): a wrapper that skips it, as
+/// `#[error(transparent)]` of thiserror does, is printed with its own text only, without our
+/// operation, context and location.
 ///
 /// ```
 /// # use actionable_error::Error;
@@ -207,16 +207,6 @@ impl fmt::Display for ErrorStatus {
 ///     .with_operation("get_user")
 ///     .with_context("user_id", "123")
 ///     .with_source(db_error);
-///
-/// // Also works with external errors (std::io::Error, etc.)
-/// let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "config missing");
-/// let config_error = Error::internal("Failed to read config")
-///     .with_source(io_err);
-///
-/// // And with an error that is already boxed
-/// let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(std::fmt::Error);
-/// let report_error = Error::internal("Failed to write the report")
-///     .with_source(boxed);
 /// ```
 pub struct Error {
     /// What kind of error occurred - guides the caller's response
@@ -434,34 +424,7 @@ impl Error {
     ///
     /// A new error starts with no attempts and no [last wait](Error::with_last_wait), so the code
     /// that retries gives them to each new error. This crate counts nothing and waits for nothing,
-    /// and the status of the error does not change.
-    ///
-    /// ```
-    /// use actionable_error::{Error, Result};
-    /// use std::time::Duration;
-    ///
-    /// // The policy is this code's own: three attempts, and each wait twice the last one.
-    /// fn next_wait(error: Error) -> Result<Duration> {
-    ///     if error.attempts().unwrap_or_default() >= 3 {
-    ///         return Err(error.mark_retry_exhausted());
-    ///     }
-    ///     Ok(match error.last_wait() {
-    ///         None => Duration::from_millis(200),
-    ///         Some(last_wait) => last_wait.saturating_mul(2),
-    ///     })
-    /// }
-    ///
-    /// let down = || Error::unavailable("orders are unavailable");
-    ///
-    /// let first = next_wait(down().with_attempts(1)).unwrap();
-    /// assert_eq!(first, Duration::from_millis(200));
-    ///
-    /// let second = next_wait(down().with_attempts(2).with_last_wait(first)).unwrap();
-    /// assert_eq!(second, Duration::from_millis(400));
-    ///
-    /// let gave_up = next_wait(down().with_attempts(3).with_last_wait(second)).unwrap_err();
-    /// assert!(gave_up.is_retry_exhausted());
-    /// ```
+    /// and the status of the error does not change. The README has [such a loop](crate#decide).
     pub fn with_attempts(mut self, attempts: u32) -> Self {
         self.retries.get_or_insert_default().attempts = Some(attempts);
         self
